@@ -1,0 +1,32 @@
+{
+  "name": "funding-arbitrage-bot",
+  "version": "1.0.0",
+  "description": "Funding Rate Arbitrage + Trend Following Bot for Binance Futures",
+  "main": "src/bot.js",
+  "scripts": {
+    "start": "node src/bot.js",
+    "test": "node src/bot.js --dry-run",
+    "dev": "nodemon src/bot.js"
+  },
+  "keywords": [
+    "binance",
+    "futures",
+    "funding",
+    "arbitrage",
+    "crypto",
+    "trading",
+    "bot"
+  ],
+  "author": "Your Name",
+  "license": "MIT",
+  "dependencies": {
+    "ccxt": "^4.5.22",
+    "dotenv": "^16.3.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}
