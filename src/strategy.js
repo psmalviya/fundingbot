@@ -1,4 +1,4 @@
-// src/strategy.js
+// src/strategy.js - ENHANCED WITH EXIT CONDITIONS
 const config = require('./config');
 
 class Strategy {
@@ -7,82 +7,123 @@ class Strategy {
         this.tradeExecutor = null;
         this.indicators = null;
         this.lastBTCTrend = null;
-        this.lastExecutionTime = 0;
     }
 
     setFundingScanner(fundingScanner) {
         this.fundingScanner = fundingScanner;
-        console.log('Funding scanner set in strategy');
     }
 
     setTradeExecutor(tradeExecutor) {
         this.tradeExecutor = tradeExecutor;
-        console.log('Trade executor set in strategy');
     }
 
     setIndicators(indicators) {
         this.indicators = indicators;
-        console.log('Indicators set in strategy');
     }
 
-    // Main execution function
+    // ✅ Main execution
     async execute(btcTrend) {
-        // Component validation
         if (!this.tradeExecutor || !this.fundingScanner || !this.indicators) {
-            console.error('Components not initialized');
+            console.error('❌ Components not initialized');
             return;
         }
 
         try {
-            console.log('\n' + '='.repeat(60));
-            console.log(`EXECUTING ${btcTrend} STRATEGY`);
-            console.log('='.repeat(60));
+            console.log('\n' + '═'.repeat(70));
+            console.log(`🎯 EXECUTING ENHANCED STRATEGY - BTC TREND: ${btcTrend}`);
+            console.log('═'.repeat(70));
 
-            // Step 1: Get funding data
-            const fundingData = await this.fundingScanner.getFundingLeaderboard();
-            if (fundingData.length === 0) {
-                console.log('No funding data available');
+            // Step 1: BTC Safety Filter
+            if (config.ENABLE_BTC_SAFETY) {
+                const btcSafe = await this.checkBTCSafety();
+                if (!btcSafe) {
+                    console.log('⚠️  BTC safety filter triggered - Skipping new entries');
+                    console.log('   Monitoring existing positions only...\n');
+                    return;
+                }
+            }
+
+            // Step 2: Get enhanced leaderboard with scoring
+            const scoredTokens = await this.fundingScanner.getEnhancedLeaderboard();
+            
+            if (scoredTokens.length === 0) {
+                console.log('❌ No tokens passed filters');
                 return;
             }
 
-            // Step 2: Filter coins based on BTC trend
-            const filteredCoins = await this.fundingScanner.filterCoinsByTrend(fundingData, btcTrend);
-            if (filteredCoins.length === 0) {
-                console.log(`No suitable coins found for ${btcTrend} trend`);
-                await this.tradeExecutor.closeAllPositions();
+            // Step 3: Filter by BTC trend
+            const filteredTokens = await this.fundingScanner.filterByBTCTrend(scoredTokens, btcTrend);
+            
+            if (filteredTokens.length === 0) {
+                console.log(`❌ No tokens match ${btcTrend} trend`);
+                await this.tradeExecutor.closeAllPositions('NO_MATCH');
                 return;
             }
 
-            // Step 3: Position management
-            await this.managePositions(filteredCoins, btcTrend);
+            // Step 4: Manage positions
+            await this.managePositions(filteredTokens, btcTrend);
 
-            // Step 4: Print status
+            // Step 5: Print status
             this.tradeExecutor.printActivePositions();
 
-            this.lastExecutionTime = Date.now();
-
         } catch (error) {
-            console.error('Strategy execution error:', error);
+            console.error('❌ Strategy execution error:', error);
         }
     }
 
-    // Position management logic
-    async managePositions(filteredCoins, btcTrend) {
+    // ✅ BTC Safety Check
+    async checkBTCSafety() {
+        try {
+            console.log('\n🛡️  BTC SAFETY CHECK:');
+            
+            // Check 1: Volatility spike
+            const volatilitySpike = await this.indicators.checkBTCVolatilitySpike();
+            
+            if (volatilitySpike) {
+                console.log('   ⚠️  BTC volatility spike detected (>3% in 1H)');
+                return false;
+            }
+            
+            console.log('   ✅ BTC volatility normal');
+            
+            // Check 2: TEMA break
+            if (config.BTC_TEMA_BREAK_CHECK) {
+                const temaBreak = await this.indicators.checkBTCTEMABreak();
+                
+                if (temaBreak) {
+                    console.log('   ⚠️  BTC 1H TEMA break detected');
+                    return false;
+                }
+                
+                console.log('   ✅ BTC TEMA stable');
+            }
+            
+            console.log('   ✅ BTC safety checks passed\n');
+            return true;
+            
+        } catch (error) {
+            console.error('❌ BTC safety check error:', error.message);
+            return true; // Allow trading on error
+        }
+    }
+
+    // ✅ Position management
+    async managePositions(filteredTokens, btcTrend) {
         try {
             const activePositions = this.tradeExecutor.getActivePositions();
             const activeSymbols = activePositions.map(([symbol]) => symbol);
-            const targetSymbols = filteredCoins.map(c => c.symbol);
+            const targetSymbols = filteredTokens.map(t => t.symbol);
 
-            console.log(`\nPosition Management:`);
-            console.log(`   Current: ${activePositions.length} positions`);
-            console.log(`   Target: ${filteredCoins.length} positions`);
+            console.log(`\n📊 POSITION MANAGEMENT:`);
+            console.log(`   Current: ${activePositions.length}`);
+            console.log(`   Target: ${filteredTokens.length}`);
 
-            // Close positions not in target list
+            // Close positions not in target
             let closedCount = 0;
             for (let [symbol, position] of activePositions) {
                 if (!targetSymbols.includes(symbol)) {
-                    console.log(`Closing ${symbol} - Not in target list`);
-                    await this.tradeExecutor.closePosition(symbol);
+                    console.log(`\n🔴 Closing ${symbol} - Not in target list`);
+                    await this.tradeExecutor.closePosition(symbol, 'REBALANCE');
                     closedCount++;
                     await this.delay(500);
                 }
@@ -90,63 +131,74 @@ class Strategy {
 
             // Open new positions
             let openedCount = 0;
-            for (let coinData of filteredCoins) {
-                if (!activeSymbols.includes(coinData.symbol)) {
+            for (let tokenData of filteredTokens) {
+                if (!activeSymbols.includes(tokenData.symbol)) {
                     const direction = btcTrend === 'LONG' ? 'BUY' : 'SELL';
-                    console.log(`\nOpening ${direction} position: ${coinData.symbol}`);
-                    console.log(`   Funding Rate: ${coinData.fundingRate.toFixed(4)}%`);
+                    
+                    console.log(`\n🟢 Opening ${direction}: ${tokenData.symbol}`);
+                    console.log(`   Score: ${tokenData.totalScore.toFixed(2)}/6`);
+                    console.log(`   Funding: ${tokenData.fundingRate.toFixed(4)}%`);
+                    
+                    if (tokenData.nextFundingMinutes) {
+                        console.log(`   ⏰ Next funding: ${tokenData.nextFundingMinutes} minutes`);
+                    }
 
-                    await this.tradeExecutor.executeTrade(
-                        coinData.symbol,
+                    const success = await this.tradeExecutor.executeTrade(
+                        tokenData.symbol,
                         direction,
-                        coinData.fundingRate
+                        tokenData.fundingRate,
+                        tokenData // Pass full token data for storage
                     );
-                    openedCount++;
+                    
+                    if (success) openedCount++;
 
-                    await this.delay(1000); // Rate limit protection
+                    await this.delay(1000);
                 }
             }
 
-            console.log(`\nPosition Management Complete:`);
+            console.log(`\n✅ Position Management Complete:`);
             console.log(`   Opened: ${openedCount}`);
             console.log(`   Closed: ${closedCount}`);
-            console.log(`   Active: ${this.tradeExecutor.getActivePositions().length}`);
+            console.log(`   Active: ${this.tradeExecutor.getActivePositions().length}\n`);
 
         } catch (error) {
-            console.error('Position management error:', error);
+            console.error('❌ Position management error:', error);
         }
     }
 
-    // Handle BTC trend change
-    async onTrendChange(newTrend) {
-        if (!this.tradeExecutor) {
-            console.error('Trade executor not available');
-            return;
+    // ✅ Check exit conditions for all positions
+    async checkExitConditions() {
+        try {
+            const activePositions = this.tradeExecutor.getActivePositions();
+            
+            if (activePositions.length === 0) {
+                return;
+            }
+
+            console.log('\n🔍 Checking exit conditions for all positions...');
+
+            for (let [symbol, position] of activePositions) {
+                const exitReasons = await this.indicators.checkExitConditions(position, symbol);
+                
+                if (exitReasons.length > 0) {
+                    console.log(`\n🚪 EXIT SIGNAL for ${symbol}:`);
+                    exitReasons.forEach(reason => {
+                        console.log(`   - ${reason}`);
+                    });
+                    
+                    await this.tradeExecutor.closePosition(symbol, exitReasons.join(', '));
+                    await this.delay(500);
+                }
+            }
+
+        } catch (error) {
+            console.error('❌ Exit conditions check error:', error);
         }
-
-        // Trend reversal detection
-        if (this.lastBTCTrend && this.lastBTCTrend !== newTrend) {
-            console.log('\n' + 'TREND REVERSAL DETECTED'.repeat(3));
-            console.log(`TREND REVERSAL: ${this.lastBTCTrend} → ${newTrend}`);
-            console.log('TREND REVERSAL DETECTED'.repeat(3));
-            console.log('Closing ALL positions due to trend change...\n');
-
-            await this.tradeExecutor.closeAllPositions();
-
-            console.log('Waiting 10 seconds before opening new positions...');
-            await this.delay(10000);
-        }
-
-        this.lastBTCTrend = newTrend;
     }
 
-    // Utility delay function
     delay(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 }
 
 module.exports = Strategy;
-
-
-

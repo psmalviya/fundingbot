@@ -1,12 +1,8 @@
-// src/config.js - TREND FOLLOWING VERSION
+// src/config.js - ENHANCED MULTI-TIMEFRAME VERSION
 require('dotenv').config();
 
-// Validate API Keys
 if (!process.env.API_KEY || !process.env.API_SECRET) {
     console.error('❌ CRITICAL: API keys missing in .env file!');
-    console.error('Please create .env file with:');
-    console.error('API_KEY=your_binance_api_key');
-    console.error('API_SECRET=your_binance_api_secret');
     process.exit(1);
 }
 
@@ -24,85 +20,123 @@ module.exports = {
     // ========================================
     // ⏱️ TIMING SETTINGS
     // ========================================
-    TRADING_INTERVAL: 300000,        // 5 minutes - Check trend & positions
-    POSITION_MONITOR_INTERVAL: 60000, // 1 minute - Only for SL checks
+    TRADING_INTERVAL: 300000,        // 5 minutes
+    POSITION_MONITOR_INTERVAL: 60000, // 1 minute
     
     // ========================================
     // 💰 POSITION SIZING
     // ========================================
-    LEVERAGE: 3,                     // 3x leverage (safe)
-    RESERVED_AMOUNT: 10,             // $10 reserve
-    NUMBER_OF_TOKENS: 5,             // 5 simultaneous positions
+    LEVERAGE: 3,
+    RESERVED_AMOUNT: 10,
+    NUMBER_OF_TOKENS: 5,
     MAX_POSITIONS: 5,
     
     // ========================================
-    // 📊 FUNDING RATE SETTINGS
+    // 📊 ENHANCED SCANNING SETTINGS
     // ========================================
-    MIN_FUNDING_RATE: 0.005,         // 0.005% minimum (0.0001 = 0.01%)
+    SCAN_TOP_N_TOKENS: 50,           // Scan top 50 by volume
+    MIN_FUNDING_RATE: 0.005,         // 0.005% minimum
     
     // ========================================
-    // 🎯 BTC TREND SETTINGS (MAIN STRATEGY)
+    // 🎯 MULTI-TIMEFRAME TREND SETTINGS
     // ========================================
-    BTC_SYMBOL: 'BTC/USDT:USDT',     // Perpetual symbol
-    BTC_TIMEFRAME: '4h',              // 4-hour timeframe
-    TEMA_PERIOD: 200,                 // TEMA 200 for trend
-    TREND_STRENGTH_THRESHOLD: 0.5,    // Minimum 0.5% difference
+    TREND_TIMEFRAMES: ['1h', '4h', '1d'],
+    TEMA_PERIOD: 200,
+    MIN_TREND_MATCH: 2,              // At least 2/3 TFs must match
+    TREND_STRENGTH_THRESHOLD: 0.5,
     
     // ========================================
-    // 🛡️ RISK MANAGEMENT - TREND FOLLOWING
+    // 📈 ADVANCED FILTERS
     // ========================================
-    STOP_LOSS_PERCENT: 5,            // ✅ 5% stop loss ONLY
-    TAKE_PROFIT_PERCENT: null,       // ❌ NO TAKE PROFIT (trend following)
+    // ATR Filter
+    ENABLE_ATR_FILTER: true,
+    MIN_ATR_PERCENT: 0.8,
+    MAX_ATR_PERCENT: 2.5,
+    
+    // Volume Surge Filter
+    ENABLE_VOLUME_SURGE: true,
+    VOLUME_SURGE_MULTIPLIER: 1.5,    // 15m volume > 1.5x average
+    
+    // Spread Filter
+    ENABLE_SPREAD_FILTER: true,
+    MAX_SPREAD_PERCENT: 0.1,
+    
+    // VWAP Filter
+    ENABLE_VWAP_FILTER: true,
+    
+    // OI (Open Interest) Filter
+    ENABLE_OI_FILTER: true,
+    
+    // Liquidation Zone Filter
+    ENABLE_LIQUIDATION_FILTER: true,
+    LIQUIDATION_PROXIMITY_PERCENT: 2, // Avoid if price within 2% of large liq zones
     
     // ========================================
-    // 📈 MARKET FILTERS (OPTIMIZED)
+    // 🏆 SCORING SYSTEM
     // ========================================
-    QUICK_SCAN: true,                // ✅ Fast scanning
-    ENABLE_VOLUME_FILTER: false,     // ❌ Disabled for speed
-    ENABLE_VOLATILITY_FILTER: false, // ❌ Disabled for speed
-    ENABLE_CORRELATION_FILTER: true, // ✅ Basic diversification
-    MAX_CORRELATION: 0.7,
+    MIN_SCORE: 4,                    // Minimum score to trade (out of 6)
+    SCORE_WEIGHTS: {
+        FUNDING_CONSISTENCY: 1,      // Multi-TF funding consistency
+        TREND_CONFIRMATION: 1,       // Multi-TF trend match
+        OI_DIRECTION: 1,             // OI alignment
+        ATR_QUALITY: 1,              // ATR in range
+        SPREAD_QUALITY: 1,           // Low spread
+        VOLUME_SURGE: 1              // Volume spike
+    },
     
     // ========================================
-    // 🎯 POSITION MANAGEMENT - TREND BASED
+    // ⏰ FUNDING TIME PRIORITY
     // ========================================
-    ENABLE_STOP_LOSS: true,          // ✅ Only SL enabled
-    ENABLE_TAKE_PROFIT: false,       // ❌ NO TP - Close on trend change
-    CLOSE_ON_TREND_REVERSAL: true,   // ✅ NEW: Close all on trend change
-    ENABLE_POSITION_MONITORING: true, // ✅ Monitor for SL only
+    ENABLE_FUNDING_TIME_PRIORITY: true,
+    FUNDING_TIME_BONUS_MINUTES: 60,  // Boost score if funding within 60 min
+    FUNDING_TIME_BONUS_POINTS: 0.5,  // Extra 0.5 points for near funding
+    
+    // ========================================
+    // 🛡️ BTC SAFETY FILTER
+    // ========================================
+    BTC_SYMBOL: 'BTC/USDT:USDT',
+    ENABLE_BTC_SAFETY: true,
+    BTC_VOLATILITY_THRESHOLD: 3,     // Skip entries if BTC moves >3% in 1H
+    BTC_TEMA_BREAK_CHECK: true,      // Skip if BTC breaks 1H TEMA
+    
+    // ========================================
+    // 🚪 EXIT CONDITIONS
+    // ========================================
+    EXIT_CONDITIONS: {
+        FUNDING_FLIP: true,          // Exit if funding flips direction
+        TREND_WEAKEN: true,          // Exit if 2/3 TF trends flip
+        OI_REVERSE: true,            // Exit if OI reverses
+        OPPOSITE_CANDLES: 2          // Exit after 2 consecutive opposite candles
+    },
+    
+    // ========================================
+    // 🛡️ RISK MANAGEMENT
+    // ========================================
+    STOP_LOSS_PERCENT: 5,
+    TAKE_PROFIT_PERCENT: null,       // Trend following - no TP
+    ENABLE_STOP_LOSS: true,
+    ENABLE_TAKE_PROFIT: false,
+    ENABLE_POSITION_MONITORING: true,
     
     // ========================================
     // 📊 MONITORING
     // ========================================
     ENABLE_LOGGING: true,
-    ENABLE_TELEGRAM: false,
+    VERBOSE_LOGGING: true,
     DRY_RUN: false,
-    VERBOSE_LOGGING: false,
     
     // ========================================
     // 🚨 SAFETY LIMITS
     // ========================================
     MIN_BALANCE: 50,
     MAX_RETRIES: 3,
-    
-    // ========================================
-    // 📈 PERFORMANCE TRACKING
-    // ========================================
-    TRACK_FUNDING_EARNED: true,
-    TRACK_PRICE_PNL: true,
 };
 
-// Validation
-console.log('\n⚙️ Trend Following Configuration:');
-console.log(`   Trading Interval: ${module.exports.TRADING_INTERVAL / 1000}s`);
-console.log(`   Position Monitor: ${module.exports.POSITION_MONITOR_INTERVAL / 1000}s`);
-console.log(`   Leverage: ${module.exports.LEVERAGE}x`);
-console.log(`   Tokens: ${module.exports.NUMBER_OF_TOKENS}`);
-console.log(`   Min Funding: ${module.exports.MIN_FUNDING_RATE}%`);
-console.log(`   Stop Loss: ${module.exports.STOP_LOSS_PERCENT}%`);
-console.log(`   Take Profit: DISABLED (Trend Following)`);
-console.log(`\n🎯 Strategy Mode: TREND FOLLOWING`);
-console.log(`   BTC Timeframe: ${module.exports.BTC_TIMEFRAME}`);
-console.log(`   TEMA Period: ${module.exports.TEMA_PERIOD}`);
-console.log(`   Close on Trend Reversal: ${module.exports.CLOSE_ON_TREND_REVERSAL ? '✅ ON' : '❌ OFF'}`);
+console.log('\n⚙️ Enhanced Multi-Timeframe Configuration:');
+console.log(`   Scan Top: ${module.exports.SCAN_TOP_N_TOKENS} tokens`);
+console.log(`   Timeframes: ${module.exports.TREND_TIMEFRAMES.join(', ')}`);
+console.log(`   Min TF Match: ${module.exports.MIN_TREND_MATCH}/3`);
+console.log(`   Min Score: ${module.exports.MIN_SCORE}/6`);
+console.log(`   Funding Time Priority: ${module.exports.ENABLE_FUNDING_TIME_PRIORITY ? '✅' : '❌'}`);
+console.log(`   BTC Safety Filter: ${module.exports.ENABLE_BTC_SAFETY ? '✅' : '❌'}`);
 console.log('✅ Configuration loaded\n');

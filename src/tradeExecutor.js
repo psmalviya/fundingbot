@@ -1,13 +1,13 @@
-// src/tradeExecutor.js - TREND FOLLOWING VERSION
+// src/tradeExecutor.js - ENHANCED WITH EXIT CONDITION MONITORING
 const config = require('./config');
 
 class TradeExecutor {
     constructor() {
         this.exchange = new (require('./exchanges'))();
+        this.indicators = new (require('./indicators'))();
         this.activePositions = new Map();
     }
 
-    // ✅ Get balance
     async getFutureBalance() {
         try {
             const balance = await this.exchange.getBalance();
@@ -15,12 +15,11 @@ class TradeExecutor {
             console.log(`💰 Available balance: $${availableBalance.toFixed(2)}`);
             return availableBalance;
         } catch (error) {
-            console.error('❌ Balance fetch error:', error.message);
+            console.error('❌ Balance error:', error.message);
             return 1000;
         }
     }
 
-    // ✅ Calculate position size
     async calculatePositionSize() {
         try {
             const totalBalance = await this.getFutureBalance();
@@ -31,7 +30,6 @@ class TradeExecutor {
             const availableBalance = Math.max(0, totalBalance - reservedAmount);
             
             if (availableBalance <= 10) {
-                console.log('⚠️  Low balance, using minimal position size');
                 return {
                     totalBalance,
                     availableBalance: 10,
@@ -43,13 +41,6 @@ class TradeExecutor {
             const perTokenAmount = availableBalance / numberOfTokens;
             const perTokenWithLeverage = perTokenAmount * leverage;
 
-            console.log(`\n💰 POSITION SIZING:`);
-            console.log(`   Total Balance: $${totalBalance.toFixed(2)}`);
-            console.log(`   Reserved: $${reservedAmount}`);
-            console.log(`   Available: $${availableBalance.toFixed(2)}`);
-            console.log(`   Per Position: $${perTokenAmount.toFixed(2)}`);
-            console.log(`   With ${leverage}x Leverage: $${perTokenWithLeverage.toFixed(2)}\n`);
-
             return {
                 totalBalance,
                 availableBalance,
@@ -58,7 +49,6 @@ class TradeExecutor {
             };
             
         } catch (error) {
-            console.error('❌ Position size error:', error.message);
             return {
                 totalBalance: 1000,
                 availableBalance: 900,
@@ -68,17 +58,13 @@ class TradeExecutor {
         }
     }
 
-    // ✅ Execute trade with ONLY STOP LOSS (No TP)
-    async executeTrade(symbol, direction, fundingRate) {
+    // ✅ Execute trade with token metadata
+    async executeTrade(symbol, direction, fundingRate, tokenData = null) {
         try {
             console.log(`\n${'═'.repeat(70)}`);
             console.log(`🎯 OPENING ${direction} POSITION`);
             console.log(`${'═'.repeat(70)}`);
-            console.log(`   Symbol: ${symbol}`);
-            console.log(`   Direction: ${direction}`);
-            console.log(`   Funding Rate: ${fundingRate.toFixed(4)}%`);
 
-            // Get position sizing
             const positionSize = await this.calculatePositionSize();
             const positionValue = positionSize.perTokenWithLeverage;
 
@@ -87,24 +73,23 @@ class TradeExecutor {
                 return false;
             }
 
-            // Get current price
             const currentPrice = await this.exchange.getCurrentPrice(symbol);
             const quantity = positionValue / currentPrice;
 
+            console.log(`   Symbol: ${symbol}`);
+            console.log(`   Direction: ${direction}`);
             console.log(`   Entry Price: $${currentPrice.toFixed(4)}`);
             console.log(`   Quantity: ${quantity.toFixed(6)}`);
-            console.log(`   Position Value: $${positionValue.toFixed(2)}`);
+            console.log(`   Funding: ${fundingRate.toFixed(4)}%`);
 
-            // ✅ Calculate ONLY Stop Loss (No TP)
+            if (tokenData && tokenData.nextFundingMinutes) {
+                console.log(`   ⏰ Next Funding: ${tokenData.nextFundingMinutes} minutes`);
+            }
+
             const stopLoss = this.calculateStopLoss(currentPrice, direction);
+            console.log(`   🛡️  Stop Loss: $${stopLoss.toFixed(4)}`);
 
-            console.log(`   🛡️  Stop Loss: $${stopLoss.toFixed(4)} (${config.STOP_LOSS_PERCENT}%)`);
-            console.log(`   🎯 Take Profit: DISABLED (Trend Following)`);
-
-            // Place order
             const side = direction === 'BUY' ? 'buy' : 'sell';
-            
-            console.log(`\n   📝 Placing ${side.toUpperCase()} order...`);
             
             const order = await this.exchange.placeOrder({
                 symbol: symbol,
@@ -113,18 +98,19 @@ class TradeExecutor {
                 leverage: config.LEVERAGE
             });
 
-            // Store position (NO takeProfit)
+            // ✅ Store position with metadata
             this.activePositions.set(symbol, {
                 symbol: symbol,
                 direction: direction,
                 quantity: quantity,
                 entryPrice: currentPrice,
                 fundingRate: fundingRate,
-                positionValue: positionValue,
-                stopLoss: stopLoss,
-                takeProfit: null,  // ✅ No TP in trend following
+                positionValue: positionValue, stopLoss: stopLoss,
+                takeProfit: null,
                 openTime: Date.now(),
-                orderId: order.id
+                orderId: order.id,
+                tokenData: tokenData, // Store full token analysis
+                lastExitCheck: Date.now()
             });
 
             console.log(`   ✅ Position opened successfully!`);
@@ -133,12 +119,10 @@ class TradeExecutor {
 
         } catch (error) {
             console.error(`\n❌ Trade execution failed for ${symbol}:`, error.message);
-            console.log(`${'═'.repeat(70)}\n`);
             return false;
         }
     }
 
-    // ✅ Calculate Stop Loss (5%)
     calculateStopLoss(entryPrice, direction) {
         const stopLossPercent = config.STOP_LOSS_PERCENT / 100;
         
@@ -149,34 +133,45 @@ class TradeExecutor {
         }
     }
 
-    // ✅ Monitor positions - ONLY for Stop Loss
+    // ✅ ENHANCED: Monitor positions with exit conditions
     async monitorPositions() {
         try {
             if (this.activePositions.size === 0) {
                 return;
             }
 
-            console.log(`\n👀 MONITORING ${this.activePositions.size} POSITIONS (SL Only):`);
+            console.log(`\n👀 MONITORING ${this.activePositions.size} POSITIONS:`);
             console.log('─'.repeat(70));
 
             for (let [symbol, position] of this.activePositions) {
                 const currentPrice = await this.exchange.getCurrentPrice(symbol);
-                
-                // Calculate PnL
                 const pnl = this.calculatePnL(position, currentPrice);
                 const pnlPercent = (pnl / position.positionValue) * 100;
                 
                 console.log(`\n   ${symbol}:`);
-                console.log(`      Entry: $${position.entryPrice.toFixed(4)}`);
-                console.log(`      Current: $${currentPrice.toFixed(4)}`);
+                console.log(`      Entry: $${position.entryPrice.toFixed(4)} | Current: $${currentPrice.toFixed(4)}`);
                 console.log(`      PnL: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%)`);
-                console.log(`      SL: $${position.stopLoss.toFixed(4)} | TP: DISABLED`);
                 
-                // ✅ Check ONLY Stop Loss (No TP check)
+                // Check Stop Loss
                 if (this.checkStopLoss(currentPrice, position)) {
                     console.log(`      🛑 STOP LOSS HIT!`);
                     await this.closePosition(symbol, 'STOP_LOSS');
                     continue;
+                }
+                
+                // ✅ Check exit conditions (every 5 minutes)
+                const timeSinceLastCheck = Date.now() - position.lastExitCheck;
+                if (timeSinceLastCheck > 300000) { // 5 minutes
+                    const exitReasons = await this.indicators.checkExitConditions(position, symbol);
+                    
+                    if (exitReasons.length > 0) {
+                        console.log(`      🚪 EXIT CONDITIONS MET:`);
+                        exitReasons.forEach(reason => console.log(`         - ${reason}`));
+                        await this.closePosition(symbol, exitReasons.join(', '));
+                        continue;
+                    }
+                    
+                    position.lastExitCheck = Date.now();
                 }
             }
             
@@ -187,7 +182,6 @@ class TradeExecutor {
         }
     }
 
-    // ✅ Check if stop loss hit
     checkStopLoss(currentPrice, position) {
         if (position.direction === 'BUY') {
             return currentPrice <= position.stopLoss;
@@ -196,7 +190,6 @@ class TradeExecutor {
         }
     }
 
-    // ✅ Close position
     async closePosition(symbol, reason = 'MANUAL') {
         try {
             const position = this.activePositions.get(symbol);
@@ -214,8 +207,6 @@ class TradeExecutor {
             const currentPrice = await this.exchange.getCurrentPrice(symbol);
             const closeSide = position.direction === 'BUY' ? 'sell' : 'buy';
 
-            console.log(`   📝 Placing ${closeSide.toUpperCase()} order...`);
-
             await this.exchange.placeOrder({
                 symbol: symbol,
                 side: closeSide,
@@ -223,27 +214,27 @@ class TradeExecutor {
                 leverage: config.LEVERAGE
             });
 
-            // Calculate final PnL
             const pnl = this.calculatePnL(position, currentPrice);
             const pnlPercent = (pnl / position.positionValue) * 100;
+            const holdTime = Math.floor((Date.now() - position.openTime) / 60000);
             
             console.log(`   Entry: $${position.entryPrice.toFixed(4)}`);
             console.log(`   Exit: $${currentPrice.toFixed(4)}`);
             console.log(`   PnL: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%)`);
+            console.log(`   Hold Time: ${holdTime} minutes`);
 
             this.activePositions.delete(symbol);
             
-            console.log(`   ✅ Position closed successfully!`);
+            console.log(`   ✅ Position closed`);
             console.log(`${'═'.repeat(70)}\n`);
             return true;
 
         } catch (error) {
-            console.error(`❌ Close position error for ${symbol}:`, error.message);
+            console.error(`❌ Close error for ${symbol}:`, error.message);
             return false;
         }
     }
 
-    // ✅ Calculate PnL
     calculatePnL(position, currentPrice) {
         const priceDiff = position.direction === 'BUY' 
             ? currentPrice - position.entryPrice
@@ -252,14 +243,13 @@ class TradeExecutor {
         return (priceDiff / position.entryPrice) * position.positionValue;
     }
 
-    // ✅ Close all positions (for trend reversal)
     async closeAllPositions(reason = 'CLOSE_ALL') {
         console.log(`\n${'═'.repeat(70)}`);
         console.log(`🔴 CLOSING ALL POSITIONS - ${reason}`);
         console.log(`${'═'.repeat(70)}\n`);
         
         if (this.activePositions.size === 0) {
-            console.log('   No active positions to close\n');
+            console.log('   No active positions\n');
             return;
         }
 
@@ -271,12 +261,10 @@ class TradeExecutor {
         console.log('✅ All positions closed\n');
     }
 
-    // ✅ Get active positions
     getActivePositions() {
         return Array.from(this.activePositions.entries());
     }
 
-    // ✅ Print active positions
     printActivePositions() {
         const positions = this.getActivePositions();
         
@@ -295,10 +283,20 @@ class TradeExecutor {
             
             console.log(`\n   ${index + 1}. ${symbol} ${arrow}`);
             console.log(`      Direction: ${position.direction}`);
-            console.log(`      Quantity: ${position.quantity.toFixed(6)}`);
             console.log(`      Entry: $${position.entryPrice.toFixed(4)}`);
             console.log(`      Funding: ${position.fundingRate.toFixed(4)}%`);
-            console.log(`      SL: $${position.stopLoss.toFixed(4)} | TP: DISABLED (Trend Following)`);
+            
+            if (position.tokenData) {
+                console.log(`      Score: ${position.tokenData.totalScore.toFixed(2)}/6`);
+                if (position.tokenData.nextFundingMinutes) {
+                    const remainingTime = position.tokenData.nextFundingMinutes - age;
+                    if (remainingTime > 0) {
+                        console.log(`      ⏰ Funding in: ~${remainingTime} minutes`);
+                    }
+                }
+            }
+            
+            console.log(`      SL: $${position.stopLoss.toFixed(4)}`);
             console.log(`      Age: ${age} minutes`);
         });
         
