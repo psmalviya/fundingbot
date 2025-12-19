@@ -1,3 +1,5 @@
+
+
 // src/indicators.js - ENHANCED WITH MULTI-TF, OI, AND ADVANCED FILTERS
 const config = require('./config');
 
@@ -6,6 +8,190 @@ class Indicators {
         this.exchange = new (require('./exchanges'))();
     }
 
+
+   
+// ✅ Calculate RSI
+calculateRSI(candles, period = 14) {
+    if (candles.length < period + 1) {
+        return 50; // Neutral
+    }
+
+    const closes = candles.map(c => c.close);
+    let gains = 0;
+    let losses = 0;
+
+    // Initial average
+    for (let i = 1; i <= period; i++) {
+        const change = closes[i] - closes[i - 1];
+        if (change > 0) gains += change;
+        else losses += Math.abs(change);
+    }
+
+    let avgGain = gains / period;
+    let avgLoss = losses / period;
+
+    // Calculate RSI
+    for (let i = period + 1; i < closes.length; i++) {
+        const change = closes[i] - closes[i - 1];
+        
+        if (change > 0) {
+            avgGain = (avgGain * (period - 1) + change) / period;
+            avgLoss = (avgLoss * (period - 1)) / period;
+        } else {
+            avgGain = (avgGain * (period - 1)) / period;
+            avgLoss = (avgLoss * (period - 1) + Math.abs(change)) / period;
+        }
+    }
+
+    if (avgLoss === 0) return 100;
+    const rs = avgGain / avgLoss;
+    return 100 - (100 / (1 + rs));
+}
+
+// ✅ Get EMA20 (1h)
+async getEMA20(symbol, timeframe = '1h') {
+    try {
+        const candles = await this.exchange.getCandles(symbol, timeframe, 50);
+        
+        if (candles.length < 20) {
+            return null;
+        }
+
+        const closes = candles.map(c => c.close);
+        const ema20Values = this.calculateEMA(closes, 20);
+        
+        return ema20Values[ema20Values.length - 1];
+        
+    } catch (error) {
+        return null;
+    }
+}
+
+// ✅ Check EMA20 break
+async checkEMA20Break(symbol, direction) {
+    try {
+        const candles = await this.exchange.getCandles(symbol, config.EMA_TIMEFRAME, 25);
+        
+        if (candles.length < 20) {
+            return false;
+        }
+
+        const ema20 = await this.getEMA20(symbol, config.EMA_TIMEFRAME);
+        const currentPrice = candles[candles.length - 1].close;
+        
+        if (!ema20) return false;
+
+        if (direction === 'LONG') {
+            return currentPrice < ema20; // Price breaks below EMA20
+        } else if (direction === 'SHORT') {
+            return currentPrice > ema20; // Price breaks above EMA20
+        }
+        
+        return false;
+        
+    } catch (error) {
+        return false;
+    }
+}
+
+// ✅ Check RSI exit
+async checkRSIExit(symbol, direction) {
+    try {
+        const candles = await this.exchange.getCandles(symbol, '1h', 50);
+        
+        if (candles.length < config.RSI_PERIOD + 1) {
+            return false;
+        }
+
+        const rsi = this.calculateRSI(candles, config.RSI_PERIOD);
+        
+        if (direction === 'LONG') {
+            return rsi < config.RSI_EXIT_LONG; // Exit if RSI < 60
+        } else if (direction === 'SHORT') {
+            return rsi > config.RSI_EXIT_SHORT; // Exit if RSI > 40
+        }
+        
+        return false;
+        
+    } catch (error) {
+        return false;
+    }
+}
+
+// ✅ REPLACE existing checkExitConditions method with this:
+async checkExitConditions(position, symbol) {
+    try {
+        const exitReasons = [];
+        
+        console.log(`   🔍 Checking exit for ${symbol}...`);
+        
+        // Get current price for logging
+        const currentPrice = await this.exchange.getCurrentPrice(symbol);
+        const pnlPercent = position.direction === 'LONG' 
+            ? ((currentPrice - position.entryPrice) / position.entryPrice) * 100
+            : ((position.entryPrice - currentPrice) / position.entryPrice) * 100;
+        
+        // 1. HARD STOP LOSS (1.2%)
+        if (pnlPercent <= -config.STOP_LOSS_PERCENT) {
+            exitReasons.push('STOP_LOSS_1.2%');
+            console.log(`      ❌ SL Hit: ${pnlPercent.toFixed(2)}%`);
+            return exitReasons; // Exit immediately
+        }
+        console.log(`      ✅ SL OK: ${pnlPercent.toFixed(2)}% (Safe)`);
+        
+        // 2. Funding flip
+        if (config.EXIT_CONDITIONS.FUNDING_FLIP) {
+            const currentFunding = await this.exchange.getFundingRate(symbol);
+            const fundingFlipped = (position.fundingRate > 0 && currentFunding < 0) ||
+                                  (position.fundingRate < 0 && currentFunding > 0);
+            
+            if (fundingFlipped) {
+                exitReasons.push('FUNDING_FLIP');
+                console.log(`      ❌ Funding flipped: ${position.fundingRate.toFixed(4)}% → ${currentFunding.toFixed(4)}%`);
+            } else {
+                console.log(`      ✅ Funding stable: ${currentFunding.toFixed(4)}%`);
+            }
+        }
+        
+        // 3. EMA20 break (1h)
+        if (config.EXIT_CONDITIONS.EMA20_BREAK) {
+            const ema20Break = await this.checkEMA20Break(symbol, position.direction);
+            
+            if (ema20Break) {
+                exitReasons.push('EMA20_BREAK');
+                console.log(`      ❌ EMA20 (1h) broken`);
+            } else {
+                console.log(`      ✅ EMA20 holding`);
+            }
+        }
+        
+        // 4. RSI threshold
+        if (config.EXIT_CONDITIONS.RSI_THRESHOLD) {
+            const rsiExit = await this.checkRSIExit(symbol, position.direction);
+            const candles = await this.exchange.getCandles(symbol, '1h', 50);
+            const currentRSI = this.calculateRSI(candles, config.RSI_PERIOD);
+            
+            if (rsiExit) {
+                exitReasons.push('RSI_EXIT');
+                console.log(`      ❌ RSI exit: ${currentRSI.toFixed(1)}`);
+            } else {
+                console.log(`      ✅ RSI OK: ${currentRSI.toFixed(1)}`);
+            }
+        }
+        
+        if (exitReasons.length > 0) {
+            console.log(`      🚪 EXIT TRIGGERED: ${exitReasons.join(', ')}`);
+        } else {
+            console.log(`      ✅ ALL HOLD CONDITIONS MET - Continue holding`);
+        }
+        
+        return exitReasons;
+        
+    } catch (error) {
+        console.error(`Exit check error for ${symbol}:`, error.message);
+        return [];
+    }
+}
     // ✅ MULTI-TIMEFRAME TREND ANALYSIS
     async getMultiTimeframeTrend(symbol) {
         try {
@@ -452,7 +638,23 @@ class Indicators {
             return [];
         }
     }
-
+// ✅ NEW: Get ATR value (not percentage)
+async getATRValue(symbol, timeframe = '1h', period = 14) {
+    try {
+        const candles = await this.exchange.getCandles(symbol, timeframe, period + 10);
+        
+        if (candles.length < period + 1) {
+            return null;
+        }
+        
+        const atr = this.calculateATR(candles, period);
+        return atr;
+        
+    } catch (error) {
+        console.error(`ATR error for ${symbol}:`, error.message);
+        return null;
+    }
+}
     // ✅ Count consecutive opposite candles
     async countOppositeCandles(symbol, direction) {
         try {

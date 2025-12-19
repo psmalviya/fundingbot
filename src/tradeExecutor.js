@@ -1,4 +1,7 @@
-// src/tradeExecutor.js - ENHANCED WITH EXIT CONDITION MONITORING
+
+
+
+// src/tradeExecutor.js - COMPLETE VERSION WITH executeTrade
 const config = require('./config');
 
 class TradeExecutor {
@@ -58,12 +61,21 @@ class TradeExecutor {
         }
     }
 
-    // ✅ Execute trade with token metadata
+    // ✅ CRITICAL: executeTrade method
     async executeTrade(symbol, direction, fundingRate, tokenData = null) {
         try {
             console.log(`\n${'═'.repeat(70)}`);
             console.log(`🎯 OPENING ${direction} POSITION`);
             console.log(`${'═'.repeat(70)}`);
+
+            // Save funding rate and sign
+            const fundingRatePercent = fundingRate;
+            const fundingSign = fundingRatePercent > 0 ? '+' : (fundingRatePercent < 0 ? '-' : '0');
+
+            console.log(`   Symbol: ${symbol}`);
+            console.log(`   Direction: ${direction}`);
+            console.log(`   Funding: ${fundingSign}${Math.abs(fundingRatePercent).toFixed(4)}%`);
+            console.log(`   Logic: Funding ${fundingSign}ve → ${direction} position`);
 
             const positionSize = await this.calculatePositionSize();
             const positionValue = positionSize.perTokenWithLeverage;
@@ -76,20 +88,22 @@ class TradeExecutor {
             const currentPrice = await this.exchange.getCurrentPrice(symbol);
             const quantity = positionValue / currentPrice;
 
-            console.log(`   Symbol: ${symbol}`);
-            console.log(`   Direction: ${direction}`);
             console.log(`   Entry Price: $${currentPrice.toFixed(4)}`);
             console.log(`   Quantity: ${quantity.toFixed(6)}`);
-            console.log(`   Funding: ${fundingRate.toFixed(4)}%`);
-
-            if (tokenData && tokenData.nextFundingMinutes) {
-                console.log(`   ⏰ Next Funding: ${tokenData.nextFundingMinutes} minutes`);
-            }
 
             const stopLoss = this.calculateStopLoss(currentPrice, direction);
-            console.log(`   🛡️  Stop Loss: $${stopLoss.toFixed(4)}`);
+            const takeProfit = this.calculateTakeProfit(currentPrice, direction);
+            
+            console.log(`   🛡️  Stop Loss: $${stopLoss.toFixed(4)} (-${config.STOP_LOSS_PERCENT}%)`);
+            console.log(`   🎯 Take Profit: $${takeProfit.toFixed(4)} (+${config.TAKE_PROFIT_PERCENT}%)`);
 
-            const side = direction === 'BUY' ? 'buy' : 'sell';
+            if (config.DRY_RUN) {
+                console.log('   🧪 DRY RUN - Not executing\n');
+                return false;
+            }
+
+            // Convert direction to exchange side
+            const side = direction === 'LONG' ? 'buy' : 'sell';
             
             const order = await this.exchange.placeOrder({
                 symbol: symbol,
@@ -98,96 +112,403 @@ class TradeExecutor {
                 leverage: config.LEVERAGE
             });
 
-            // ✅ Store position with metadata
+            console.log(`   ✅ Order executed: ${order.id}`);
+            await this.delay(2000);
+
+            // Try SL/TP (manual if fails)
+            let slOrderId = null;
+            let tpOrderId = null;
+
+            if (config.ENABLE_STOP_LOSS) {
+                slOrderId = await this.setExchangeStopLoss(symbol, side, currentPrice, quantity);
+            }
+
+            if (config.ENABLE_TAKE_PROFIT) {
+                tpOrderId = await this.setExchangeTakeProfit(symbol, side, currentPrice, quantity);
+            }
+
+            // Save position
             this.activePositions.set(symbol, {
                 symbol: symbol,
                 direction: direction,
                 quantity: quantity,
                 entryPrice: currentPrice,
-                fundingRate: fundingRate,
-                positionValue: positionValue, stopLoss: stopLoss,
-                takeProfit: null,
+                fundingRate: fundingRatePercent,
+                originalFundingSign: fundingSign,
+                positionValue: positionValue,
+                stopLoss: stopLoss,
+                takeProfit: takeProfit,
                 openTime: Date.now(),
                 orderId: order.id,
-                tokenData: tokenData, // Store full token analysis
+                slOrderId: slOrderId,
+                tpOrderId: tpOrderId,
+                tokenData: tokenData,
                 lastExitCheck: Date.now()
             });
 
-            console.log(`   ✅ Position opened successfully!`);
+            console.log(`\n   📊 POSITION SAVED:`);
+            console.log(`      Direction: ${direction}`);
+            console.log(`      Funding: ${fundingSign}${Math.abs(fundingRatePercent).toFixed(4)}%`);
+            console.log(`      SL: ${slOrderId ? '✅ Exchange' : '❌ Manual'}`);
+            console.log(`      TP: ${tpOrderId ? '✅ Exchange' : '❌ Manual'}`);
             console.log(`${'═'.repeat(70)}\n`);
+            
             return true;
 
         } catch (error) {
-            console.error(`\n❌ Trade execution failed for ${symbol}:`, error.message);
+            console.error(`\n❌ Trade execution failed: ${error.message}`);
+            console.error('   Stack:', error.stack);
             return false;
         }
     }
 
+    // Replace these two methods in tradeExecutor.js (around line 155-165)
+
+async setExchangeStopLoss(symbol, side, entryPrice, quantity) {
+    try {
+        console.log(`   🛡️  Setting Stop Loss on exchange...`);
+        
+        const stopLossPrice = side === 'buy'
+            ? entryPrice * (1 - config.STOP_LOSS_PERCENT / 100)
+            : entryPrice * (1 + config.STOP_LOSS_PERCENT / 100);
+
+        const stopSide = side === 'buy' ? 'sell' : 'buy';
+        
+        console.log(`      SL Price: $${stopLossPrice.toFixed(6)}`);
+        console.log(`      SL Side: ${stopSide}`);
+
+        // Method 1: Try standard CCXT
+        try {
+            const slOrder = await this.exchange.exchange.createOrder(
+                symbol,
+                'stop_market',
+                stopSide,
+                quantity,
+                undefined,
+                {
+                    stopPrice: stopLossPrice,
+                    reduceOnly: true
+                }
+            );
+            
+            console.log(`   ✅ Exchange SL set: ${slOrder.id}`);
+            return slOrder.id;
+            
+        } catch (err1) {
+            console.log(`      Method 1 failed: ${err1.message}`);
+        }
+
+        // Method 2: Try Binance direct API
+        try {
+            const binanceSymbol = symbol.split('/')[0] + 'USDT';
+            
+            // Get market precision
+            const markets = await this.exchange.exchange.loadMarkets();
+            const market = markets[symbol];
+            
+            if (!market) {
+                throw new Error('Market not found');
+            }
+            
+            const quantityPrecision = market.precision?.amount || 3;
+            const pricePrecision = market.precision?.price || 2;
+            
+            const roundedQty = parseFloat(quantity.toFixed(quantityPrecision));
+            const roundedPrice = parseFloat(stopLossPrice.toFixed(pricePrecision));
+            
+            console.log(`      Binance Symbol: ${binanceSymbol}`);
+            console.log(`      Rounded Qty: ${roundedQty}`);
+            console.log(`      Rounded Price: ${roundedPrice}`);
+            
+            const slOrder = await this.exchange.exchange.fapiPrivatePostOrder({
+                symbol: binanceSymbol,
+                side: stopSide.toUpperCase(),
+                type: 'STOP_MARKET',
+                stopPrice: roundedPrice.toString(),
+                quantity: roundedQty.toString(),
+                closePosition: 'false',
+                workingType: 'CONTRACT_PRICE',
+                priceProtect: 'TRUE'
+            });
+            
+            console.log(`   ✅ Exchange SL set: ${slOrder.orderId}`);
+            return slOrder.orderId;
+            
+        } catch (err2) {
+            console.log(`      Method 2 failed: ${err2.message}`);
+        }
+
+        // Method 3: Try closePosition mode
+        try {
+            const binanceSymbol = symbol.split('/')[0] + 'USDT';
+            const markets = await this.exchange.exchange.loadMarkets();
+            const market = markets[symbol];
+            const pricePrecision = market?.precision?.price || 2;
+            const roundedPrice = parseFloat(stopLossPrice.toFixed(pricePrecision));
+            
+            const slOrder = await this.exchange.exchange.fapiPrivatePostOrder({
+                symbol: binanceSymbol,
+                side: stopSide.toUpperCase(),
+                type: 'STOP_MARKET',
+                stopPrice: roundedPrice.toString(),
+                closePosition: 'true',
+                workingType: 'CONTRACT_PRICE'
+            });
+            
+            console.log(`   ✅ Exchange SL set (closePosition): ${slOrder.orderId}`);
+            return slOrder.orderId;
+            
+        } catch (err3) {
+            console.log(`      Method 3 failed: ${err3.message}`);
+        }
+
+        console.log(`   ⚠️  All methods failed - using manual monitoring`);
+        return null;
+
+    } catch (error) {
+        console.log(`   ❌ SL Error: ${error.message}`);
+        return null;
+    }
+}
+
+async setExchangeTakeProfit(symbol, side, entryPrice, quantity) {
+    try {
+        console.log(`   🎯 Setting Take Profit on exchange...`);
+        
+        const takeProfitPrice = side === 'buy'
+            ? entryPrice * (1 + config.TAKE_PROFIT_PERCENT / 100)
+            : entryPrice * (1 - config.TAKE_PROFIT_PERCENT / 100);
+
+        const tpSide = side === 'buy' ? 'sell' : 'buy';
+        
+        console.log(`      TP Price: $${takeProfitPrice.toFixed(6)}`);
+        console.log(`      TP Side: ${tpSide}`);
+
+        // Method 1: Try standard CCXT
+        try {
+            const tpOrder = await this.exchange.exchange.createOrder(
+                symbol,
+                'take_profit_market',
+                tpSide,
+                quantity,
+                undefined,
+                {
+                    stopPrice: takeProfitPrice,
+                    reduceOnly: true
+                }
+            );
+            
+            console.log(`   ✅ Exchange TP set: ${tpOrder.id}`);
+            return tpOrder.id;
+            
+        } catch (err1) {
+            console.log(`      Method 1 failed: ${err1.message}`);
+        }
+
+        // Method 2: Try Binance direct API
+        try {
+            const binanceSymbol = symbol.split('/')[0] + 'USDT';
+            
+            const markets = await this.exchange.exchange.loadMarkets();
+            const market = markets[symbol];
+            
+            if (!market) {
+                throw new Error('Market not found');
+            }
+            
+            const quantityPrecision = market.precision?.amount || 3;
+            const pricePrecision = market.precision?.price || 2;
+            
+            const roundedQty = parseFloat(quantity.toFixed(quantityPrecision));
+            const roundedPrice = parseFloat(takeProfitPrice.toFixed(pricePrecision));
+            
+            console.log(`      Binance Symbol: ${binanceSymbol}`);
+            console.log(`      Rounded Qty: ${roundedQty}`);
+            console.log(`      Rounded Price: ${roundedPrice}`);
+            
+            const tpOrder = await this.exchange.exchange.fapiPrivatePostOrder({
+                symbol: binanceSymbol,
+                side: tpSide.toUpperCase(),
+                type: 'TAKE_PROFIT_MARKET',
+                stopPrice: roundedPrice.toString(),
+                quantity: roundedQty.toString(),
+                closePosition: 'false',
+                workingType: 'CONTRACT_PRICE',
+                priceProtect: 'TRUE'
+            });
+            
+            console.log(`   ✅ Exchange TP set: ${tpOrder.orderId}`);
+            return tpOrder.orderId;
+            
+        } catch (err2) {
+            console.log(`      Method 2 failed: ${err2.message}`);
+        }
+
+        // Method 3: Try closePosition mode
+        try {
+            const binanceSymbol = symbol.split('/')[0] + 'USDT';
+            const markets = await this.exchange.exchange.loadMarkets();
+            const market = markets[symbol];
+            const pricePrecision = market?.precision?.price || 2;
+            const roundedPrice = parseFloat(takeProfitPrice.toFixed(pricePrecision));
+            
+            const tpOrder = await this.exchange.exchange.fapiPrivatePostOrder({
+                symbol: binanceSymbol,
+                side: tpSide.toUpperCase(),
+                type: 'TAKE_PROFIT_MARKET',
+                stopPrice: roundedPrice.toString(),
+                closePosition: 'true',
+                workingType: 'CONTRACT_PRICE'
+            });
+            
+            console.log(`   ✅ Exchange TP set (closePosition): ${tpOrder.orderId}`);
+            return tpOrder.orderId;
+            
+        } catch (err3) {
+            console.log(`      Method 3 failed: ${err3.message}`);
+        }
+
+        console.log(`   ⚠️  All methods failed - using manual monitoring`);
+        return null;
+
+    } catch (error) {
+        console.log(`   ❌ TP Error: ${error.message}`);
+        return null;
+    }
+}
+
     calculateStopLoss(entryPrice, direction) {
         const stopLossPercent = config.STOP_LOSS_PERCENT / 100;
         
-        if (direction === 'BUY') {
+        if (direction === 'LONG' || direction === 'BUY') {
             return entryPrice * (1 - stopLossPercent);
         } else {
             return entryPrice * (1 + stopLossPercent);
         }
     }
 
-    // ✅ ENHANCED: Monitor positions with exit conditions
+    calculateTakeProfit(entryPrice, direction) {
+        const takeProfitPercent = config.TAKE_PROFIT_PERCENT / 100;
+        
+        if (direction === 'LONG' || direction === 'BUY') {
+            return entryPrice * (1 + takeProfitPercent);
+        } else {
+            return entryPrice * (1 - takeProfitPercent);
+        }
+    }
+
     async monitorPositions() {
         try {
             if (this.activePositions.size === 0) {
                 return;
             }
 
-            console.log(`\n👀 MONITORING ${this.activePositions.size} POSITIONS:`);
-            console.log('─'.repeat(70));
+            console.log(`\n${'═'.repeat(70)}`);
+            console.log(`👀 MONITORING ${this.activePositions.size} POSITIONS`);
+            console.log(`${'═'.repeat(70)}`);
 
             for (let [symbol, position] of this.activePositions) {
-                const currentPrice = await this.exchange.getCurrentPrice(symbol);
-                const pnl = this.calculatePnL(position, currentPrice);
-                const pnlPercent = (pnl / position.positionValue) * 100;
-                
-                console.log(`\n   ${symbol}:`);
-                console.log(`      Entry: $${position.entryPrice.toFixed(4)} | Current: $${currentPrice.toFixed(4)}`);
-                console.log(`      PnL: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%)`);
-                
-                // Check Stop Loss
-                if (this.checkStopLoss(currentPrice, position)) {
-                    console.log(`      🛑 STOP LOSS HIT!`);
-                    await this.closePosition(symbol, 'STOP_LOSS');
-                    continue;
-                }
-                
-                // ✅ Check exit conditions (every 5 minutes)
-                const timeSinceLastCheck = Date.now() - position.lastExitCheck;
-                if (timeSinceLastCheck > 300000) { // 5 minutes
-                    const exitReasons = await this.indicators.checkExitConditions(position, symbol);
+                try {
+                    const currentPrice = await this.exchange.getCurrentPrice(symbol);
+                    const pnl = this.calculatePnL(position, currentPrice);
+                    const pnlPercent = (pnl / position.positionValue) * 100;
+                    const holdTime = Math.floor((Date.now() - position.openTime) / 60000);
                     
-                    if (exitReasons.length > 0) {
-                        console.log(`      🚪 EXIT CONDITIONS MET:`);
-                        exitReasons.forEach(reason => console.log(`         - ${reason}`));
-                        await this.closePosition(symbol, exitReasons.join(', '));
-                        continue;
+                    console.log(`\n📊 ${symbol}:`);
+                    console.log(`   Direction: ${position.direction}`);
+                    console.log(`   Entry: $${position.entryPrice.toFixed(4)} → Current: $${currentPrice.toFixed(4)}`);
+                    console.log(`   PnL: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%)`);
+                    console.log(`   Hold: ${holdTime}min`);
+                    
+                    // Check Stop Loss
+                    if (position.direction === 'LONG') {
+                        if (currentPrice <= position.stopLoss) {
+                            console.log(`   🚨 STOP LOSS HIT!`);
+                            await this.closePosition(symbol, 'STOP_LOSS_HIT');
+                            continue;
+                        }
+                    } else if (position.direction === 'SHORT') {
+                        if (currentPrice >= position.stopLoss) {
+                            console.log(`   🚨 STOP LOSS HIT!`);
+                            await this.closePosition(symbol, 'STOP_LOSS_HIT');
+                            continue;
+                        }
                     }
                     
-                    position.lastExitCheck = Date.now();
+                    // Check Take Profit
+                    if (position.direction === 'LONG') {
+                        if (currentPrice >= position.takeProfit) {
+                            console.log(`   🎯 TAKE PROFIT HIT!`);
+                            await this.closePosition(symbol, 'TAKE_PROFIT_HIT');
+                            continue;
+                        }
+                    } else if (position.direction === 'SHORT') {
+                        if (currentPrice <= position.takeProfit) {
+                            console.log(`   🎯 TAKE PROFIT HIT!`);
+                            await this.closePosition(symbol, 'TAKE_PROFIT_HIT');
+                            continue;
+                        }
+                    }
+                    
+                    // Check Funding Flip
+                    if (config.EXIT_CONDITIONS.FUNDING_FLIP) {
+                        const currentFundingRaw = await this.getCurrentFundingRate(symbol);
+                        const currentFundingSign = currentFundingRaw > 0 ? '+' : (currentFundingRaw < 0 ? '-' : '0');
+                        
+                        console.log(`   💰 Original: ${position.originalFundingSign}${Math.abs(position.fundingRate).toFixed(4)}%`);
+                        console.log(`   💰 Current:  ${currentFundingSign}${Math.abs(currentFundingRaw).toFixed(4)}%`);
+                        
+                        if (position.originalFundingSign !== '0' && 
+                            currentFundingSign !== '0' && 
+                            position.originalFundingSign !== currentFundingSign) {
+                            
+                            console.log(`   🚨 FUNDING FLIPPED: ${position.originalFundingSign} → ${currentFundingSign}`);
+                            await this.closePosition(symbol, 'FUNDING_FLIPPED');
+                            continue;
+                        }
+                    }
+                    
+                    // Other exit checks
+                    const timeSinceLastCheck = Date.now() - position.lastExitCheck;
+                    if (timeSinceLastCheck > 300000) {
+                        const exitReasons = await this.indicators.checkExitConditions(position, symbol);
+                        
+                        if (exitReasons.length > 0) {
+                            console.log(`   🚪 EXIT: ${exitReasons.join(', ')}`);
+                            await this.closePosition(symbol, exitReasons.join(', '));
+                            continue;
+                        }
+                        
+                        position.lastExitCheck = Date.now();
+                    }
+                    
+                } catch (symbolError) {
+                    console.error(`   ❌ Error: ${symbolError.message}`);
                 }
             }
             
-            console.log('─'.repeat(70) + '\n');
+            console.log(`\n${'═'.repeat(70)}\n`);
             
         } catch (error) {
-            console.error('❌ Position monitoring error:', error.message);
+            console.error('❌ Monitoring error:', error.message);
         }
     }
 
-    checkStopLoss(currentPrice, position) {
-        if (position.direction === 'BUY') {
-            return currentPrice <= position.stopLoss;
-        } else {
-            return currentPrice >= position.stopLoss;
+    async getCurrentFundingRate(symbol) {
+        try {
+            const fundingRate = await this.exchange.exchange.fetchFundingRate(symbol);
+            return (fundingRate.fundingRate || 0) * 100;
+        } catch (error) {
+            return 0;
         }
+    }
+
+    calculatePnL(position, currentPrice) {
+        const priceDiff = position.direction === 'LONG'
+            ? currentPrice - position.entryPrice
+            : position.entryPrice - currentPrice;
+        
+        return (priceDiff / position.entryPrice) * position.positionValue;
     }
 
     async closePosition(symbol, reason = 'MANUAL') {
@@ -200,12 +521,17 @@ class TradeExecutor {
             }
 
             console.log(`\n${'═'.repeat(70)}`);
-            console.log(`🔴 CLOSING POSITION: ${symbol}`);
+            console.log(`🔴 CLOSING: ${symbol}`);
             console.log(`${'═'.repeat(70)}`);
             console.log(`   Reason: ${reason}`);
 
             const currentPrice = await this.exchange.getCurrentPrice(symbol);
-            const closeSide = position.direction === 'BUY' ? 'sell' : 'buy';
+            const closeSide = position.direction === 'LONG' ? 'sell' : 'buy';
+
+            if (config.DRY_RUN) {
+                console.log('   🧪 DRY RUN\n');
+                return false;
+            }
 
             await this.exchange.placeOrder({
                 symbol: symbol,
@@ -221,35 +547,27 @@ class TradeExecutor {
             console.log(`   Entry: $${position.entryPrice.toFixed(4)}`);
             console.log(`   Exit: $${currentPrice.toFixed(4)}`);
             console.log(`   PnL: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%)`);
-            console.log(`   Hold Time: ${holdTime} minutes`);
+            console.log(`   Hold: ${holdTime}min`);
 
             this.activePositions.delete(symbol);
             
-            console.log(`   ✅ Position closed`);
+            console.log(`   ✅ Closed`);
             console.log(`${'═'.repeat(70)}\n`);
             return true;
 
         } catch (error) {
-            console.error(`❌ Close error for ${symbol}:`, error.message);
+            console.error(`❌ Close error: ${error.message}`);
             return false;
         }
     }
 
-    calculatePnL(position, currentPrice) {
-        const priceDiff = position.direction === 'BUY' 
-            ? currentPrice - position.entryPrice
-            : position.entryPrice - currentPrice;
-        
-        return (priceDiff / position.entryPrice) * position.positionValue;
-    }
-
     async closeAllPositions(reason = 'CLOSE_ALL') {
         console.log(`\n${'═'.repeat(70)}`);
-        console.log(`🔴 CLOSING ALL POSITIONS - ${reason}`);
+        console.log(`🔴 CLOSING ALL - ${reason}`);
         console.log(`${'═'.repeat(70)}\n`);
         
         if (this.activePositions.size === 0) {
-            console.log('   No active positions\n');
+            console.log('   No positions\n');
             return;
         }
 
@@ -258,7 +576,66 @@ class TradeExecutor {
             await this.delay(500);
         }
         
-        console.log('✅ All positions closed\n');
+        console.log('✅ All closed\n');
+    }
+
+    async syncPositionsWithExchange() {
+        try {
+            console.log('\n🔄 Syncing positions...');
+            
+            const exchangePositions = await this.exchange.exchange.fetchPositions();
+            const openPositions = exchangePositions.filter(p => Math.abs(p.contracts || 0) > 0);
+            
+            console.log(`   Exchange: ${openPositions.length} | Bot: ${this.activePositions.size}`);
+            
+            this.activePositions.clear();
+            
+            for (const pos of openPositions) {
+                const symbol = pos.symbol;
+                const side = pos.side;
+                const entryPrice = parseFloat(pos.entryPrice);
+                const contracts = parseFloat(pos.contracts || pos.contractSize);
+                
+                if (contracts > 0) {
+                    const currentFundingRate = await this.getCurrentFundingRate(symbol);
+                    const fundingSign = currentFundingRate > 0 ? '+' : (currentFundingRate < 0 ? '-' : '0');
+                    
+                    let direction;
+                    let originalFundingSign;
+                    
+                    if (side.toLowerCase() === 'long') {
+                        direction = 'LONG';
+                        originalFundingSign = '-';
+                    } else {
+                        direction = 'SHORT';
+                        originalFundingSign = '+';
+                    }
+                    
+                    this.activePositions.set(symbol, {
+                        symbol: symbol,
+                        direction: direction,
+                        entryPrice: entryPrice,
+                        quantity: contracts,
+                        positionValue: entryPrice * contracts,
+                        fundingRate: currentFundingRate,
+                        originalFundingSign: originalFundingSign,
+                        stopLoss: this.calculateStopLoss(entryPrice, direction),
+                        takeProfit: this.calculateTakeProfit(entryPrice, direction),
+                        openTime: Date.now(),
+                        lastExitCheck: Date.now(),
+                        slOrderId: null,
+                        tpOrderId: null
+                    });
+                    
+                    console.log(`   ✅ Loaded: ${symbol} ${direction}`);
+                }
+            }
+            
+            console.log(`\n✅ Synced ${this.activePositions.size} positions\n`);
+            
+        } catch (error) {
+            console.error('❌ Sync error:', error.message);
+        }
     }
 
     getActivePositions() {
@@ -278,26 +655,16 @@ class TradeExecutor {
         console.log(`${'═'.repeat(70)}`);
         
         positions.forEach(([symbol, position], index) => {
-            const arrow = position.direction === 'BUY' ? '📈' : '📉';
+            const arrow = position.direction === 'LONG' ? '📈' : '📉';
             const age = Math.floor((Date.now() - position.openTime) / 60000);
             
             console.log(`\n   ${index + 1}. ${symbol} ${arrow}`);
             console.log(`      Direction: ${position.direction}`);
             console.log(`      Entry: $${position.entryPrice.toFixed(4)}`);
             console.log(`      Funding: ${position.fundingRate.toFixed(4)}%`);
-            
-            if (position.tokenData) {
-                console.log(`      Score: ${position.tokenData.totalScore.toFixed(2)}/6`);
-                if (position.tokenData.nextFundingMinutes) {
-                    const remainingTime = position.tokenData.nextFundingMinutes - age;
-                    if (remainingTime > 0) {
-                        console.log(`      ⏰ Funding in: ~${remainingTime} minutes`);
-                    }
-                }
-            }
-            
             console.log(`      SL: $${position.stopLoss.toFixed(4)}`);
-            console.log(`      Age: ${age} minutes`);
+            console.log(`      TP: $${position.takeProfit.toFixed(4)}`);
+            console.log(`      Age: ${age}min`);
         });
         
         console.log(`\n${'═'.repeat(70)}\n`);
@@ -309,3 +676,5 @@ class TradeExecutor {
 }
 
 module.exports = TradeExecutor;
+
+

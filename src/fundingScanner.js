@@ -1,4 +1,7 @@
-// src/fundingScanner.js - ENHANCED WITH SCORING & FUNDING TIME PRIORITY
+/*
+
+
+// src/fundingScanner.js - FIXED: PROPER BINANCE FUNDING RATE FETCH
 const config = require('./config');
 
 class FundingScanner {
@@ -7,16 +10,13 @@ class FundingScanner {
         this.indicators = new (require('./indicators'))();
     }
 
-    // ✅ Get top N tokens by 24h volume
     async getTop50Tokens() {
         try {
-            console.log('🔍 Fetching top 50 perpetual futures by volume...');
+            console.log(`🔍 Fetching top ${config.SCAN_TOP_N_TOKENS} tokens by volume...`);
             const markets = await this.exchange.fetchMarkets();
             
-            // Fetch tickers for volume data
             const tickers = await this.exchange.exchange.fetchTickers();
             
-            // Add volume to markets and sort
             const marketsWithVolume = markets
                 .map(market => ({
                     symbol: market.symbol,
@@ -26,20 +26,12 @@ class FundingScanner {
                 .sort((a, b) => b.volume24h - a.volume24h)
                 .slice(0, config.SCAN_TOP_N_TOKENS);
             
-            console.log(`✅ Found top ${marketsWithVolume.length} tokens by volume\n`);
-            
-            if (config.VERBOSE_LOGGING) {
-                console.log('📊 Top 10 by volume:');
-                marketsWithVolume.slice(0, 10).forEach((m, i) => {
-                    console.log(`   ${i+1}. ${m.symbol.padEnd(20)} $${(m.volume24h/1000000).toFixed(2)}M`);
-                });
-                console.log();
-            }
+            console.log(`✅ Found ${marketsWithVolume.length} tokens\n`);
             
             return marketsWithVolume.map(m => m.symbol);
             
         } catch (error) {
-            console.error('❌ Error fetching top tokens:', error.message);
+            console.error('❌ Error fetching tokens:', error.message);
             return this.getFallbackTop50();
         }
     }
@@ -50,246 +42,200 @@ class FundingScanner {
             'XRP/USDT:USDT', 'ADA/USDT:USDT', 'DOGE/USDT:USDT', 'AVAX/USDT:USDT',
             'DOT/USDT:USDT', 'MATIC/USDT:USDT', 'LINK/USDT:USDT', 'UNI/USDT:USDT',
             'ATOM/USDT:USDT', 'LTC/USDT:USDT', 'ETC/USDT:USDT', 'XLM/USDT:USDT',
-            'FIL/USDT:USDT', 'NEAR/USDT:USDT', 'ALGO/USDT:USDT', 'VET/USDT:USDT',
-            'ICP/USDT:USDT', 'APT/USDT:USDT', 'ARB/USDT:USDT', 'OP/USDT:USDT',
-            'AAVE/USDT:USDT', 'GRT/USDT:USDT', 'SAND/USDT:USDT', 'MANA/USDT:USDT',
-            'AXS/USDT:USDT', 'FTM/USDT:USDT', 'RUNE/USDT:USDT', 'LDO/USDT:USDT',
-            'INJ/USDT:USDT', 'SUI/USDT:USDT', 'SEI/USDT:USDT', 'SHIB/USDT:USDT',
-            'PEPE/USDT:USDT', 'FLOKI/USDT:USDT', 'BONK/USDT:USDT', 'SUSHI/USDT:USDT',
-            'CRV/USDT:USDT', 'MKR/USDT:USDT', 'SNX/USDT:USDT', 'STRK/USDT:USDT',
-            'TIA/USDT:USDT', 'ORDI/USDT:USDT', 'WLD/USDT:USDT', 'RNDR/USDT:USDT',
-            'IMX/USDT:USDT', 'STX/USDT:USDT'
+            'AGT/USDT:USDT', 'ZKJ/USDT:USDT', 'ARC/USDT:USDT', 'CELR/USDT:USDT',
+            'ICP/USDT:USDT', 'APT/USDT:USDT', 'ARB/USDT:USDT', 'OP/USDT:USDT'
         ];
     }
 
-    // ✅ MAIN: Enhanced funding scan with scoring
     async getEnhancedLeaderboard() {
         try {
             console.log('\n' + '═'.repeat(70));
-            console.log('🚀 STARTING ENHANCED MULTI-FACTOR SCAN');
+            console.log('🚀 FUNDING RATE SCAN (BINANCE PERPETUAL FUTURES)');
             console.log('═'.repeat(70));
             
             const topTokens = await this.getTop50Tokens();
             
             if (topTokens.length === 0) {
-                console.log('❌ No tokens available for scanning');
+                console.log('❌ No tokens available');
                 return [];
             }
             
-            console.log(`\n📊 Scanning ${topTokens.length} tokens with advanced filters...`);
-            console.log('⏳ This will take 2-4 minutes...\n');
+            console.log(`📊 Scanning ${topTokens.length} tokens...`);
+            console.log(`   Min Funding: ${config.MIN_FUNDING_RATE}%\n`);
             
             const scoredTokens = [];
             let processedCount = 0;
-            
-            // Process in batches for efficiency
-            const batchSize = 10;
+            const batchSize = 5; // Smaller batches for reliability
             
             for (let i = 0; i < topTokens.length; i += batchSize) {
                 const batch = topTokens.slice(i, i + batchSize);
                 
-                const batchPromises = batch.map(symbol => this.analyzeToken(symbol));
-                const batchResults = await Promise.allSettled(batchPromises);
-                
-                for (const result of batchResults) {
+                for (const symbol of batch) {
                     processedCount++;
                     
-                    if (result.status === 'fulfilled' && result.value) {
-                        scoredTokens.push(result.value);
+                    try {
+                        const tokenData = await this.analyzeToken(symbol);
                         
-                        const token = result.value;
-                        console.log(`   ✅ ${token.symbol.padEnd(20)} Score: ${token.totalScore.toFixed(2)}/6 | Funding: ${token.fundingRate.toFixed(4)}%`);
+                        if (tokenData) {
+                            scoredTokens.push(tokenData);
+                            
+                            const timeStr = tokenData.nextFundingMinutes ? `⏰${tokenData.nextFundingMinutes}m` : '';
+                            console.log(`   ✅ ${tokenData.symbol.padEnd(20)} ${tokenData.fundingRateDisplay.padEnd(8)} ${tokenData.fundingDirection.padEnd(6)} ${timeStr}`);
+                        }
+                    } catch (err) {
+                        // Skip errors silently
                     }
                 }
                 
-                if (processedCount % 25 === 0 || processedCount === topTokens.length) {
-                    console.log(`\n   📊 Progress: ${processedCount}/${topTokens.length}\n`);
-                }
-                
-                await this.delay(200);
+                await this.delay(500); // Avoid rate limits
             }
 
             console.log('\n' + '═'.repeat(70));
-            console.log(`✅ SCAN COMPLETE`);
-            console.log(`   Tokens Analyzed: ${processedCount}`);
-            console.log(`   Tokens Passed Filters: ${scoredTokens.length}`);
+            console.log(`✅ SCAN COMPLETE: ${processedCount} analyzed, ${scoredTokens.length} passed`);
             console.log('═'.repeat(70));
 
             if (scoredTokens.length === 0) {
-                console.log('\n⚠️  No tokens passed all filters');
-                console.log('💡 Try adjusting MIN_SCORE or filter thresholds\n');
+                console.log('\n⚠️  No tokens passed filters');
+                console.log(`💡 Current Min Funding: ${config.MIN_FUNDING_RATE}%`);
+                console.log('💡 Try lowering MIN_FUNDING_RATE to 0.01% in config.js\n');
                 return [];
             }
 
-            // Sort by score (highest first)
-            const sortedTokens = scoredTokens.sort((a, b) => b.totalScore - a.totalScore);
+            // ✅ CRITICAL: Sort by ABSOLUTE funding rate (highest first)
+            const sortedTokens = scoredTokens.sort((a, b) => {
+                const aFunding = Math.abs(a.fundingRate);
+                const bFunding = Math.abs(b.fundingRate);
+                return bFunding - aFunding; // Descending order
+            });
 
-            // Display top results
-            console.log('\n🏆 TOP SCORED TOKENS:');
+            console.log('\n🏆 TOP FUNDING RATES (SORTED BY RATE):');
             console.log('═'.repeat(70));
-            sortedTokens.slice(0, 15).forEach((token, index) => {
+            sortedTokens.slice(0, 20).forEach((token, index) => {
                 const num = String(index + 1).padStart(2);
-                const scoreStr = token.totalScore.toFixed(2);
-                const fundingStr = token.fundingRate.toFixed(4);
-                const side = token.fundingRate > 0 ? '📈 LONG' : '📉 SHORT';
-                const fundingTime = token.nextFundingMinutes;
-                const timeStr = fundingTime ? ` ⏰ ${fundingTime}min` : '';
+                const fundingStr = token.fundingRateDisplay;
+                const side = token.fundingDirection === 'LONG' ? '📈 LONG' : '📉 SHORT';
+                const timeStr = token.nextFundingMinutes ? ` ⏰ ${token.nextFundingMinutes}min` : '';
                 
-                console.log(`   ${num}. ${token.symbol.padEnd(20)} Score: ${scoreStr}/6 | ${fundingStr}% ${side}${timeStr}`);
-                console.log(`       Trend: ${token.trendScore.toFixed(1)} | OI: ${token.oiScore.toFixed(1)} | ATR: ${token.atrScore.toFixed(1)} | Spread: ${token.spreadScore.toFixed(1)}`);
+                console.log(`   ${num}. ${token.symbol.padEnd(20)} ${fundingStr.padEnd(8)} ${side}${timeStr}`);
             });
             console.log('═'.repeat(70) + '\n');
 
             return sortedTokens;
             
         } catch (error) {
-            console.error('❌ Enhanced scan error:', error.message);
+            console.error('❌ Scan error:', error.message);
             return [];
         }
     }
 
-    // ✅ Analyze single token with comprehensive scoring
     async analyzeToken(symbol) {
         try {
-            // Step 1: Get funding rate and direction
-            const fundingRate = await this.exchange.getFundingRate(symbol);
+            // ✅ CRITICAL: Fetch funding rate from Binance
+            const fundingRateData = await this.exchange.exchange.fetchFundingRate(symbol);
             
-            if (Math.abs(fundingRate) < config.MIN_FUNDING_RATE) {
-                return null; // Skip low funding
-            }
-            
-            const fundingDirection = fundingRate > 0 ? 'LONG' : 'SHORT';
-            
-            // Step 2: Get next funding time
-            const nextFundingMinutes = await this.getNextFundingTime(symbol);
-            
-            // Step 3: Multi-timeframe trend analysis
-            const trendAnalysis = await this.indicators.getMultiTimeframeTrend(symbol);
-            
-            if (trendAnalysis.matchingTrends < config.MIN_TREND_MATCH) {
-                return null; // Need at least 2/3 TFs matching
-            }
-            
-            // Check if trend matches funding direction
-            if (trendAnalysis.dominantTrend !== fundingDirection) {
-                return null; // Trend and funding must align
-            }
-            
-            // Step 4: OI direction check
-            const oiAnalysis = await this.indicators.getOIDirection(symbol);
-            
-            if (oiAnalysis.direction === 'OPPOSITE') {
-                return null; // OI opposite to trend = bad signal
-            }
-            
-            // Step 5: ATR filter
-            const atrPercent = await this.indicators.getATRPercent(symbol);
-            
-            if (config.ENABLE_ATR_FILTER) {
-                if (atrPercent < config.MIN_ATR_PERCENT || atrPercent > config.MAX_ATR_PERCENT) {
-                    return null;
-                }
-            }
-            
-            // Step 6: Volume surge check
-            const volumeSurge = await this.indicators.checkVolumeSurge(symbol);
-            
-            // Step 7: Spread check
-            const spreadPercent = await this.indicators.getSpreadPercent(symbol);
-            
-            if (config.ENABLE_SPREAD_FILTER && spreadPercent > config.MAX_SPREAD_PERCENT) {
+            if (!fundingRateData || !fundingRateData.fundingRate) {
                 return null;
             }
             
-            // Step 8: VWAP alignment
-            const vwapAligned = await this.indicators.checkVWAPAlignment(symbol, fundingDirection);
+            // ✅ Binance returns funding rate as decimal
+            // Example: 0.0001 = 0.01%
+            const fundingRateDecimal = fundingRateData.fundingRate;
+            const fundingRatePercent = fundingRateDecimal * 100;
             
-            // Step 9: Liquidation zones
-            const nearLiquidation = await this.indicators.checkLiquidationProximity(symbol);
-            
-            if (config.ENABLE_LIQUIDATION_FILTER && nearLiquidation) {
-                return null; // Too close to large liquidation zone
+            // Debug log
+            if (config.VERBOSE_LOGGING && Math.abs(fundingRatePercent) > 0.01) {
+                console.log(`      [DEBUG] ${symbol}: ${fundingRateDecimal} → ${fundingRatePercent.toFixed(4)}%`);
             }
             
-            // ✅ CALCULATE SCORE
-            let score = 0;
-            let scoreBreakdown = {};
+            // Filter by minimum funding rate
+            if (Math.abs(fundingRatePercent) < config.MIN_FUNDING_RATE) {
+                return null;
+            }
             
-            // 1. Funding consistency (check if funding stable across recent periods)
-            const fundingConsistency = await this.checkFundingConsistency(symbol);
-            scoreBreakdown.fundingConsistency = fundingConsistency ? 1 : 0;
-            score += scoreBreakdown.fundingConsistency;
+            // Direction: who pays us?
+            // Positive funding = Longs pay shorts → We SHORT
+            // Negative funding = Shorts pay longs → We LONG
+            const fundingDirection = fundingRatePercent > 0 ? 'SHORT' : 'LONG';
             
-            // 2. Trend confirmation (based on matching TFs)
-            scoreBreakdown.trendConfirmation = trendAnalysis.matchingTrends / 3;
-            score += scoreBreakdown.trendConfirmation;
+            // Get next funding time
+            const nextFundingMinutes = await this.getNextFundingTime(symbol, fundingRateData);
             
-            // 3. OI direction
-            scoreBreakdown.oiDirection = oiAnalysis.strength;
-            score += scoreBreakdown.oiDirection;
+            // ✅ Relaxed trend check (optional)
+            let trendAnalysis = { 
+                matchingTrends: 1, 
+                dominantTrend: fundingDirection 
+            };
             
-            // 4. ATR quality (optimal range)
-            const atrScore = this.calculateATRScore(atrPercent);
-            scoreBreakdown.atrQuality = atrScore;
-            score += atrScore;
-            
-            // 5. Spread quality
-            const spreadScore = spreadPercent < 0.05 ? 1 : (spreadPercent < 0.1 ? 0.5 : 0);
-            scoreBreakdown.spreadQuality = spreadScore;
-            score += spreadScore;
-            
-            // 6. Volume surge
-            scoreBreakdown.volumeSurge = volumeSurge ? 1 : 0;
-            score += scoreBreakdown.volumeSurge;
-            
-            // ✅ FUNDING TIME BONUS
-            if (config.ENABLE_FUNDING_TIME_PRIORITY && nextFundingMinutes) {
-                if (nextFundingMinutes <= config.FUNDING_TIME_BONUS_MINUTES) {
-                    score += config.FUNDING_TIME_BONUS_POINTS;
-                    scoreBreakdown.fundingTimeBonus = config.FUNDING_TIME_BONUS_POINTS;
+            if (config.MIN_TREND_MATCH > 0) {
+                try {
+                    trendAnalysis = await this.indicators.getMultiTimeframeTrend(symbol);
+                } catch (err) {
+                    // Use default if trend check fails
                 }
             }
             
-            // Filter by minimum score
-            if (score < config.MIN_SCORE) {
-                return null;
+            // ✅ Calculate score (funding-focused)
+            let score = 1; // Base score
+            
+            const absFunding = Math.abs(fundingRatePercent);
+            
+            // High funding = high priority
+            if (absFunding >= config.HIGH_FUNDING_THRESHOLD) {
+                score += 5; // 0.10%+ exceptional
+            } else if (absFunding >= config.MEDIUM_FUNDING_THRESHOLD) {
+                score += 3; // 0.07%+ very good
+            } else if (absFunding >= config.LOW_FUNDING_THRESHOLD) {
+                score += 2; // 0.05%+ good
+            } else {
+                score += 1; // 0.03%+ acceptable
+            }
+            
+            // Near funding time bonus
+            if (nextFundingMinutes && nextFundingMinutes <= 60) {
+                score += 2;
+            } else if (nextFundingMinutes && nextFundingMinutes <= 120) {
+                score += 1;
+            }
+            
+            // Trend alignment bonus
+            if (trendAnalysis.dominantTrend === fundingDirection) {
+                score += 1;
             }
             
             return {
                 symbol: symbol,
-                fundingRate: fundingRate,
+                fundingRate: fundingRatePercent,
+                fundingRateDisplay: `${absFunding.toFixed(4)}%`,
                 fundingDirection: fundingDirection,
                 nextFundingMinutes: nextFundingMinutes,
                 totalScore: score,
-                trendScore: scoreBreakdown.trendConfirmation,
-                oiScore: scoreBreakdown.oiDirection,
-                atrScore: scoreBreakdown.atrQuality,
-                spreadScore: scoreBreakdown.spreadQuality,
-                volumeScore: scoreBreakdown.volumeSurge,
-                fundingScore: scoreBreakdown.fundingConsistency,
-                fundingTimeBonus: scoreBreakdown.fundingTimeBonus || 0,
-                scoreBreakdown: scoreBreakdown,
+                trendScore: trendAnalysis.matchingTrends / 3,
+                scoreBreakdown: { 
+                    funding: absFunding,
+                    time: nextFundingMinutes || 480,
+                    score: score
+                },
                 trendAnalysis: trendAnalysis,
-                oiAnalysis: oiAnalysis,
-                atrPercent: atrPercent,
-                spreadPercent: spreadPercent,
-                vwapAligned: vwapAligned,
                 timestamp: Date.now()
             };
             
         } catch (error) {
+            if (config.VERBOSE_LOGGING) {
+                console.log(`      [ERROR] ${symbol}: ${error.message}`);
+            }
             return null;
         }
     }
 
-    // ✅ Get next funding time (in minutes)
-    async getNextFundingTime(symbol) {
+    async getNextFundingTime(symbol, fundingRateData = null) {
         try {
-            const fundingInfo = await this.exchange.exchange.fetchFundingRate(symbol);
+            if (!fundingRateData) {
+                fundingRateData = await this.exchange.exchange.fetchFundingRate(symbol);
+            }
             
-            if (fundingInfo.fundingTimestamp) {
+            if (fundingRateData.fundingTimestamp) {
                 const now = Date.now();
-                const fundingTime = fundingInfo.fundingTimestamp;
+                const fundingTime = fundingRateData.fundingTimestamp;
                 const minutesUntilFunding = Math.floor((fundingTime - now) / (1000 * 60));
                 
                 return minutesUntilFunding > 0 ? minutesUntilFunding : null;
@@ -302,83 +248,544 @@ class FundingScanner {
         }
     }
 
-    // ✅ Check funding consistency (last 3 funding periods)
-    async checkFundingConsistency(symbol) {
-        try {
-            const fundingHistory = await this.exchange.exchange.fetchFundingRateHistory(symbol, undefined, undefined, 3);
-            
-            if (!fundingHistory || fundingHistory.length < 2) {
-                return false;
-            }
-            
-            // Check if all recent funding rates have same sign
-            const rates = fundingHistory.map(h => h.fundingRate);
-            const allPositive = rates.every(r => r > 0);
-            const allNegative = rates.every(r => r < 0);
-            
-            return allPositive || allNegative;
-            
-        } catch (error) {
-            return false;
-        }
-    }
-
-    // ✅ Calculate ATR score (optimal range gets higher score)
-    calculateATRScore(atrPercent) {
-        if (atrPercent < config.MIN_ATR_PERCENT || atrPercent > config.MAX_ATR_PERCENT) {
-            return 0;
-        }
-        
-        // Optimal ATR around 1.5%
-        const optimal = 1.5;
-        const distance = Math.abs(atrPercent - optimal);
-        
-        if (distance < 0.3) return 1;      // Very good
-        if (distance < 0.5) return 0.8;    // Good
-        if (distance < 0.7) return 0.6;    // Acceptable
-        return 0.4;                         // Marginal
-    }
-
-    // ✅ Filter tokens by BTC trend direction
+    // ✅ CRITICAL FIX: Sort by FUNDING RATE first, then time
     async filterByBTCTrend(scoredTokens, btcTrend) {
-        console.log(`\n🎯 FILTERING FOR ${btcTrend} TREND`);
+        console.log(`\n🎯 SELECTING TOP ${config.NUMBER_OF_TOKENS} COINS`);
+        console.log(`   BTC Trend: ${btcTrend}`);
         console.log('═'.repeat(70));
         
-        if (btcTrend === 'NEUTRAL') {
-            console.log('⚠️  BTC trend is NEUTRAL - No positions will be opened\n');
+        // Filter by BTC trend (if not NEUTRAL)
+        let matchingTokens = scoredTokens;
+        if (btcTrend !== 'NEUTRAL') {
+            matchingTokens = scoredTokens.filter(token => 
+                token.fundingDirection === btcTrend
+            );
+            
+            console.log(`   Filtered: ${matchingTokens.length} tokens match ${btcTrend} direction`);
+        }
+        
+        if (matchingTokens.length === 0) {
+            console.log(`\n⚠️  No tokens match ${btcTrend} trend`);
+            console.log('═'.repeat(70) + '\n');
             return [];
         }
         
-        // Filter tokens matching BTC trend
-        const matchingTokens = scoredTokens.filter(token => 
-            token.fundingDirection === btcTrend
-        );
-        
-        // Sort by score and take top N
+        // ✅ CRITICAL: Priority is FUNDING RATE (90%) + TIME (10%)
         const topTokens = matchingTokens
-            .sort((a, b) => {
-                // Prioritize by funding time, then score
-                if (config.ENABLE_FUNDING_TIME_PRIORITY) {
-                    const aTime = a.nextFundingMinutes || 999;
-                    const bTime = b.nextFundingMinutes || 999;
-                    
-                    if (aTime !== bTime) {
-                        return aTime - bTime; // Nearest funding first
-                    }
+            .map(token => {
+                const timeMinutes = token.nextFundingMinutes || 480;
+                const fundingRate = Math.abs(token.fundingRate);
+                
+                // Calculate priority score
+                // 90% weight on funding rate, 10% on time
+                let priorityScore = 0;
+                
+                // 1. Funding rate (0-10000 points)
+                priorityScore += fundingRate * 100000; // 0.1% = 10000 pts
+                
+                // 2. Time bonus (0-1000 points)
+                if (timeMinutes <= 60) {
+                    priorityScore += 1000;
+                } else if (timeMinutes <= 120) {
+                    priorityScore += 500;
+                } else if (timeMinutes <= 240) {
+                    priorityScore += 200;
                 }
                 
-                return b.totalScore - a.totalScore; // Then by score
+                return {
+                    ...token,
+                    priorityScore: priorityScore
+                };
             })
+            .sort((a, b) => b.priorityScore - a.priorityScore) // Highest first
             .slice(0, config.NUMBER_OF_TOKENS);
         
-        console.log(`✅ Selected ${topTokens.length} tokens for ${btcTrend}:`);
+        console.log(`\n✅ SELECTED ${topTokens.length} TOKENS (HIGHEST FUNDING FIRST):`);
         console.log('═'.repeat(70));
         
         topTokens.forEach((token, index) => {
             const num = String(index + 1).padStart(2);
-            const timeStr = token.nextFundingMinutes ? ` (⏰ ${token.nextFundingMinutes}min)` : '';
-            console.log(`   ${num}. ${token.symbol.padEnd(20)} Score: ${token.totalScore.toFixed(2)}/6${timeStr}`);
-            console.log(`       Funding: ${token.fundingRate.toFixed(4)}% | Trend: ${token.trendScore.toFixed(1)} | OI: ${token.oiScore.toFixed(1)}`);
+            const fundingStr = token.fundingRateDisplay;
+            const side = token.fundingDirection === 'LONG' ? '📈 LONG' : '📉 SHORT';
+            const timeStr = token.nextFundingMinutes 
+                ? `⏰ ${token.nextFundingMinutes}min` 
+                : '⏰ --';
+            const scoreStr = `Score: ${token.totalScore.toFixed(1)}`;
+            
+            console.log(`   ${num}. ${token.symbol.padEnd(20)} ${fundingStr.padEnd(8)} ${side.padEnd(10)} ${timeStr.padEnd(12)} ${scoreStr}`);
+        });
+        console.log('═'.repeat(70) + '\n');
+        
+        return topTokens;
+    }
+
+    delay(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+}
+
+module.exports = FundingScanner;
+
+
+*/
+
+
+
+
+// src/fundingScanner.js - CORRECT FUNDING LOGIC
+const config = require('./config');
+
+class FundingScanner {
+    constructor() {
+        this.exchange = new (require('./exchanges'))();
+        this.indicators = new (require('./indicators'))();
+    }
+
+    async getTop50Tokens() {
+        try {
+            console.log(`🔍 Fetching top ${config.SCAN_TOP_N_TOKENS} tokens...`);
+            const markets = await this.exchange.fetchMarkets();
+            const tickers = await this.exchange.exchange.fetchTickers();
+            
+            const marketsWithVolume = markets
+                .map(market => ({
+                    symbol: market.symbol,
+                    volume24h: tickers[market.symbol]?.quoteVolume || 0
+                }))
+                .filter(m => m.volume24h > 0)
+                .sort((a, b) => b.volume24h - a.volume24h)
+                .slice(0, config.SCAN_TOP_N_TOKENS);
+            
+            console.log(`✅ Found ${marketsWithVolume.length} tokens\n`);
+            return marketsWithVolume.map(m => m.symbol);
+            
+        } catch (error) {
+            console.error('❌ Error:', error.message);
+            return [];
+        }
+    }
+
+    // ✅ CORRECT: Determine direction based on FUNDING RATE
+    determineTradeDirection(fundingRate) {
+        // ✅ CORRECT LOGIC:
+        // Funding Rate > 0 (positive) = Longs pay Shorts → Open SHORT to earn
+        // Funding Rate < 0 (negative) = Shorts pay Longs → Open LONG to earn
+        
+        if (fundingRate > 0) {
+            return {
+                direction: 'SHORT',
+                reason: `Funding +${(fundingRate * 100).toFixed(4)}% (Longs pay Shorts)`
+            };
+        } else if (fundingRate < 0) {
+            return {
+                direction: 'LONG',
+                reason: `Funding ${(fundingRate * 100).toFixed(4)}% (Shorts pay Longs)`
+            };
+        } else {
+            return {
+                direction: 'NEUTRAL',
+                reason: 'Funding rate is zero'
+            };
+        }
+    }
+
+    async getEnhancedLeaderboard() {
+        try {
+            console.log('\n' + '═'.repeat(70));
+            console.log('🚀 FUNDING SCAN (CORRECT FUNDING LOGIC)');
+            console.log('═'.repeat(70));
+            
+            const topTokens = await this.getTop50Tokens();
+            
+            if (topTokens.length === 0) {
+                return [];
+            }
+            
+            console.log(`📊 Scanning ${topTokens.length} tokens...`);
+            console.log(`   Logic: Funding >0 → SHORT | Funding <0 → LONG`);
+            console.log(`   Timeframes: ${config.TREND_TIMEFRAMES.join(', ')}`);
+            console.log(`   Min Funding: ${config.MIN_FUNDING_RATE}%`);
+            console.log(`   Filters: RSI(35-65), EMA, MACD\n`);
+            
+            const scoredTokens = [];
+            let stats = {
+                processed: 0,
+                filteredByFunding: 0,
+                filteredByTime: 0,
+                filteredByTrend: 0,
+                filteredByIndicators: 0
+            };
+            
+            const batchSize = 5;
+            
+            for (let i = 0; i < topTokens.length; i += batchSize) {
+                const batch = topTokens.slice(i, i + batchSize);
+                
+                for (const symbol of batch) {
+                    stats.processed++;
+                    
+                    try {
+                        const tokenData = await this.analyzeToken(symbol, stats);
+                        
+                        if (tokenData) {
+                            scoredTokens.push(tokenData);
+                            
+                            const arrow = tokenData.fundingDirection === 'LONG' ? '📈' : '📉';
+                            const fundingSign = tokenData.fundingRate > 0 ? '+' : '';
+                            const timeStr = tokenData.nextFundingMinutes ? `⏰${tokenData.nextFundingMinutes}m` : '';
+                            
+                            console.log(`   ✅ ${tokenData.symbol.padEnd(20)} ${arrow} Fund:${fundingSign}${tokenData.fundingRate.toFixed(4)}% ${timeStr} Score:${tokenData.totalScore.toFixed(1)}`);
+                        }
+                    } catch (err) {
+                        // Skip
+                    }
+                }
+                
+                await this.delay(500);
+            }
+
+            console.log('\n' + '═'.repeat(70));
+            console.log(`✅ SCAN COMPLETE`);
+            console.log(`   Analyzed: ${stats.processed}`);
+            console.log(`   Passed: ${scoredTokens.length}`);
+            console.log(`   Rejected by funding: ${stats.filteredByFunding}`);
+            console.log(`   Rejected by time: ${stats.filteredByTime}`);
+            console.log(`   Rejected by trend: ${stats.filteredByTrend}`);
+            console.log(`   Rejected by indicators: ${stats.filteredByIndicators}`);
+            console.log('═'.repeat(70));
+
+            if (scoredTokens.length === 0) {
+                console.log('\n⚠️  No tokens passed filters\n');
+                return [];
+            }
+
+            // Sort by priority
+            const sortedTokens = scoredTokens.sort((a, b) => {
+                const aPriority = (Math.abs(a.fundingRate) * config.FUNDING_RATE_WEIGHT * 10000) + 
+                                 ((90 - (a.nextFundingMinutes || 480)) * config.TIME_URGENCY_WEIGHT);
+                const bPriority = (Math.abs(b.fundingRate) * config.FUNDING_RATE_WEIGHT * 10000) + 
+                                 ((90 - (b.nextFundingMinutes || 480)) * config.TIME_URGENCY_WEIGHT);
+                return bPriority - aPriority;
+            });
+
+            console.log('\n🏆 TOP TOKENS (FUNDING BASED):');
+            console.log('═'.repeat(70));
+            console.log('   Funding >0 = LONGS PAY SHORTS → Take SHORT position');
+            console.log('   Funding <0 = SHORTS PAY LONGS → Take LONG position');
+            console.log('═'.repeat(70));
+            
+            sortedTokens.slice(0, 20).forEach((token, index) => {
+                const num = String(index + 1).padStart(2);
+                const arrow = token.fundingDirection === 'LONG' ? '📈 LONG' : '📉 SHORT';
+                const fundingSign = token.fundingRate > 0 ? '+' : '';
+                const timeStr = token.nextFundingMinutes ? ` ⏰${token.nextFundingMinutes}m` : '';
+                
+                console.log(`   ${num}. ${token.symbol.padEnd(20)} ${arrow.padEnd(10)} Fund:${fundingSign}${token.fundingRate.toFixed(4)}%${timeStr} Score:${token.totalScore.toFixed(1)}`);
+            });
+            console.log('═'.repeat(70) + '\n');
+
+            return sortedTokens;
+            
+        } catch (error) {
+            console.error('❌ Scan error:', error.message);
+            return [];
+        }
+    }
+
+    async checkIndicators(symbol, direction) {
+        try {
+            const scores = { rsi: 0, ema: 0, macd: 0, vwap: 0 };
+            let bonusScore = 0;
+            
+            // 1. RSI Check
+            if (config.ENABLE_RSI_FILTER) {
+                const candles = await this.exchange.getCandles(symbol, '1h', 50);
+                const rsi = this.indicators.calculateRSI(candles, config.RSI_PERIOD);
+                
+                if (direction === 'LONG') {
+                    if (rsi < config.RSI_LONG_MIN || rsi > config.RSI_LONG_MAX) {
+                        return { passed: false, reason: `RSI ${rsi.toFixed(1)} outside 35-65`, scores, bonusScore };
+                    }
+                    if (rsi >= 45 && rsi <= 55) {
+                        bonusScore += 1;
+                    }
+                    scores.rsi = 1;
+                } else {
+                    if (rsi < config.RSI_SHORT_MIN || rsi > config.RSI_SHORT_MAX) {
+                        return { passed: false, reason: `RSI ${rsi.toFixed(1)} outside 35-65`, scores, bonusScore };
+                    }
+                    if (rsi >= 45 && rsi <= 55) {
+                        bonusScore += 1;
+                    }
+                    scores.rsi = 1;
+                }
+            }
+            
+            // 2. EMA Check
+            if (config.ENABLE_EMA_FILTER) {
+                const candles = await this.exchange.getCandles(symbol, '1h', 100);
+                const closes = candles.map(c => c.close);
+                
+                const ema20Values = this.indicators.calculateEMA(closes, config.EMA_PERIOD_FAST);
+                const ema50Values = this.indicators.calculateEMA(closes, config.EMA_PERIOD_SLOW);
+                
+                const ema20 = ema20Values[ema20Values.length - 1];
+                const ema50 = ema50Values[ema50Values.length - 1];
+                const currentPrice = candles[candles.length - 1].close;
+                
+                if (direction === 'LONG') {
+                    if (currentPrice < ema20) {
+                        return { passed: false, reason: 'Price below EMA20 (bearish)', scores, bonusScore };
+                    }
+                    if (ema20 < ema50) {
+                        return { passed: false, reason: 'EMA20<EMA50 (downtrend)', scores, bonusScore };
+                    }
+                    scores.ema = 1;
+                    bonusScore += 1;
+                } else {
+                    if (currentPrice > ema20) {
+                        return { passed: false, reason: 'Price above EMA20 (bullish)', scores, bonusScore };
+                    }
+                    if (ema20 > ema50) {
+                        return { passed: false, reason: 'EMA20>EMA50 (uptrend)', scores, bonusScore };
+                    }
+                    scores.ema = 1;
+                    bonusScore += 1;
+                }
+            }
+            
+            // 3. MACD Check
+            if (config.ENABLE_MACD_FILTER) {
+                const candles = await this.exchange.getCandles(symbol, '1h', 100);
+                const macdData = this.calculateMACD(candles);
+                
+                if (direction === 'LONG') {
+                    if (macdData.macd < macdData.signal) {
+                        return { passed: false, reason: 'MACD bearish', scores, bonusScore };
+                    }
+                    scores.macd = 1;
+                    bonusScore += 0.5;
+                } else {
+                    if (macdData.macd > macdData.signal) {
+                        return { passed: false, reason: 'MACD bullish', scores, bonusScore };
+                    }
+                    scores.macd = 1;
+                    bonusScore += 0.5;
+                }
+            }
+            
+            // 4. VWAP Check
+            if (config.ENABLE_VWAP_FILTER) {
+                const vwapAligned = await this.indicators.checkVWAPAlignment(symbol, direction);
+                
+                if (!vwapAligned) {
+                    return { passed: false, reason: 'VWAP not aligned', scores, bonusScore };
+                }
+                scores.vwap = 1;
+                bonusScore += 0.5;
+            }
+            
+            return {
+                passed: true,
+                reason: 'All indicators passed',
+                scores: scores,
+                bonusScore: bonusScore
+            };
+            
+        } catch (error) {
+            return { passed: false, reason: `Indicator error: ${error.message}`, scores: {}, bonusScore: 0 };
+        }
+    }
+
+    calculateMACD(candles) {
+        const closes = candles.map(c => c.close);
+        
+        const ema12 = this.indicators.calculateEMA(closes, config.MACD_FAST);
+        const ema26 = this.indicators.calculateEMA(closes, config.MACD_SLOW);
+        
+        const macdLine = [];
+        for (let i = 0; i < Math.min(ema12.length, ema26.length); i++) {
+            macdLine.push(ema12[i] - ema26[i]);
+        }
+        
+        const signalLine = this.indicators.calculateEMA(macdLine, config.MACD_SIGNAL);
+        
+        return {
+            macd: macdLine[macdLine.length - 1],
+            signal: signalLine[signalLine.length - 1]
+        };
+    }
+
+    async analyzeToken(symbol, stats) {
+        try {
+            // ✅ STEP 1: Get funding rate first
+            const fundingRateData = await this.exchange.exchange.fetchFundingRate(symbol);
+            
+            if (!fundingRateData || fundingRateData.fundingRate === undefined) {
+                stats.filteredByFunding++;
+                return null;
+            }
+            
+            const fundingRate = fundingRateData.fundingRate; // This is already decimal (e.g., 0.0001 = 0.01%)
+            const fundingRatePercent = fundingRate * 100; // Convert to percentage
+            
+            // ✅ STEP 2: Determine direction based on funding rate
+            // Positive funding = Longs pay Shorts → Take SHORT
+            // Negative funding = Shorts pay Longs → Take LONG
+            const directionResult = this.determineTradeDirection(fundingRate);
+            
+            if (directionResult.direction === 'NEUTRAL') {
+                stats.filteredByFunding++;
+                return null;
+            }
+            
+            const fundingDirection = directionResult.direction; // 'LONG' or 'SHORT'
+            
+            // Filter: Minimum funding rate (absolute value)
+            if (Math.abs(fundingRatePercent) < config.MIN_FUNDING_RATE) {
+                stats.filteredByFunding++;
+                return null;
+            }
+            
+            const nextFundingMinutes = await this.getNextFundingTime(symbol, fundingRateData);
+            
+            // Filter: Time
+            if (config.ENABLE_FUNDING_TIME_FILTER) {
+                if (!nextFundingMinutes || nextFundingMinutes > config.MAX_FUNDING_TIME_MINUTES) {
+                    stats.filteredByTime++;
+                    return null;
+                }
+            }
+            
+            // Filter: Trend
+            const trendAnalysis = await this.indicators.getMultiTimeframeTrend(symbol);
+            
+            if (trendAnalysis.matchingTrends < config.MIN_TREND_MATCH) {
+                stats.filteredByTrend++;
+                return null;
+            }
+            
+            if (trendAnalysis.dominantTrend !== fundingDirection) {
+                stats.filteredByTrend++;
+                return null;
+            }
+            
+            // Filter: Indicators
+            const indicatorCheck = await this.checkIndicators(symbol, fundingDirection);
+            
+            if (!indicatorCheck.passed) {
+                stats.filteredByIndicators++;
+                return null;
+            }
+            
+            // Calculate score
+            let score = 1;
+            const absFunding = Math.abs(fundingRatePercent);
+            
+            // Funding rate score (higher rate = higher score)
+            if (absFunding >= config.HIGH_FUNDING_THRESHOLD) {
+                score += 5;
+            } else if (absFunding >= config.MEDIUM_FUNDING_THRESHOLD) {
+                score += 3;
+            } else if (absFunding >= config.LOW_FUNDING_THRESHOLD) {
+                score += 2;
+            }
+            
+            // Time score (sooner = higher score)
+            if (nextFundingMinutes <= 30) {
+                score += 3;
+            } else if (nextFundingMinutes <= 60) {
+                score += 2;
+            } else if (nextFundingMinutes <= 90) {
+                score += 1;
+            }
+            
+            // Trend score
+            score += trendAnalysis.matchingTrends;
+            
+            // Indicator bonus
+            score += indicatorCheck.bonusScore;
+            
+            return {
+                symbol: symbol,
+                fundingRate: fundingRatePercent,
+                fundingRateDisplay: `${absFunding.toFixed(4)}%`,
+                fundingDirection: fundingDirection,
+                nextFundingMinutes: nextFundingMinutes,
+                totalScore: score,
+                trendAnalysis: trendAnalysis,
+                indicatorScores: indicatorCheck.scores,
+                timestamp: Date.now()
+            };
+            
+        } catch (error) {
+            return null;
+        }
+    }
+
+    async getNextFundingTime(symbol, fundingRateData = null) {
+        try {
+            if (!fundingRateData) {
+                fundingRateData = await this.exchange.exchange.fetchFundingRate(symbol);
+            }
+            
+            if (fundingRateData.fundingTimestamp) {
+                const now = Date.now();
+                const fundingTime = fundingRateData.fundingTimestamp;
+                const minutesUntilFunding = Math.floor((fundingTime - now) / (1000 * 60));
+                
+                return minutesUntilFunding > 0 ? minutesUntilFunding : null;
+            }
+            
+            return null;
+            
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // Filter already done by funding logic
+    async filterByBTCTrend(scoredTokens) {
+        console.log(`\n🎯 SELECTING TOP ${config.NUMBER_OF_TOKENS} COINS`);
+        console.log('═'.repeat(70));
+        
+        if (scoredTokens.length === 0) {
+            console.log(`   ⚠️  No tokens available\n`);
+            return [];
+        }
+        
+        // Separate LONG and SHORT
+        const longTokens = scoredTokens.filter(t => t.fundingDirection === 'LONG');
+        const shortTokens = scoredTokens.filter(t => t.fundingDirection === 'SHORT');
+        
+        console.log(`   📈 LONG opportunities: ${longTokens.length} (Negative funding - Shorts pay)`);
+        console.log(`   📉 SHORT opportunities: ${shortTokens.length} (Positive funding - Longs pay)`);
+        
+        // Combine and take top N
+        const topTokens = scoredTokens
+            .map(token => {
+                const fundingScore = Math.abs(token.fundingRate) * config.FUNDING_RATE_WEIGHT * 10000;
+                const timeScore = (90 - (token.nextFundingMinutes || 480)) * config.TIME_URGENCY_WEIGHT;
+                const priorityScore = fundingScore + timeScore;
+                
+                return { ...token, priorityScore };
+            })
+            .sort((a, b) => b.priorityScore - a.priorityScore)
+            .slice(0, config.NUMBER_OF_TOKENS);
+        
+        console.log(`\n✅ SELECTED ${topTokens.length} TOKENS:`);
+        console.log('═'.repeat(70));
+        
+        topTokens.forEach((token, index) => {
+            const num = String(index + 1).padStart(2);
+            const arrow = token.fundingDirection === 'LONG' ? '📈 LONG' : '📉 SHORT';
+            const fundingSign = token.fundingRate > 0 ? '+' : '';
+            const timeStr = `⏰${token.nextFundingMinutes}m`;
+            const explanation = token.fundingDirection === 'LONG' 
+                ? '(Shorts pay Longs)'
+                : '(Longs pay Shorts)';
+            
+            console.log(`   ${num}. ${token.symbol.padEnd(20)} ${arrow.padEnd(10)} Fund:${fundingSign}${token.fundingRate.toFixed(4)}% ${timeStr} ${explanation}`);
         });
         console.log('═'.repeat(70) + '\n');
         
