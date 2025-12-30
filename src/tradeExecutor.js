@@ -23,144 +23,222 @@ class TradeExecutor {
         }
     }
 
-    async calculatePositionSize() {
-        try {
-            const totalBalance = await this.getFutureBalance();
-            const reservedAmount = config.RESERVED_AMOUNT;
-            const numberOfTokens = config.NUMBER_OF_TOKENS;
-            const leverage = config.LEVERAGE;
+   async calculatePositionSize() {
+    try {
+        const totalBalance = await this.getFutureBalance();
+        const reservedAmount = config.RESERVED_AMOUNT || 1;
+        const numberOfTokens = config.NUMBER_OF_TOKENS || 1;
+        const leverage = config.LEVERAGE || 1;
 
-            const availableBalance = Math.max(0, totalBalance - reservedAmount);
-            
-            if (availableBalance <= 10) {
-                return {
-                    totalBalance,
-                    availableBalance: 10,
-                    perTokenAmount: 2,
-                    perTokenWithLeverage: 2 * leverage
-                };
-            }
+        console.log(`   💰 Total Balance: $${totalBalance.toFixed(2)}`);
+        console.log(`   📊 Reserved: $${reservedAmount}`);
+        console.log(`   🎯 Number of Tokens: ${numberOfTokens}`);
+        console.log(`   📈 Leverage: ${leverage}x`);
 
-            const perTokenAmount = availableBalance / numberOfTokens;
-            const perTokenWithLeverage = perTokenAmount * leverage;
+        const availableBalance = Math.max(0, totalBalance - reservedAmount);
+        
+        console.log(`   💵 Available: $${availableBalance.toFixed(2)}`);
 
+        // ✅ CRITICAL FIX: Validate values
+        if (!availableBalance || availableBalance <= 0 || isNaN(availableBalance)) {
+            console.log(`   ⚠️  Invalid available balance: ${availableBalance}`);
             return {
-                totalBalance,
-                availableBalance,
-                perTokenAmount,
-                perTokenWithLeverage
-            };
-            
-        } catch (error) {
-            return {
-                totalBalance: 1000,
-                availableBalance: 900,
-                perTokenAmount: 180,
-                perTokenWithLeverage: 540
+                totalBalance: totalBalance || 0,
+                availableBalance: 0,
+                perTokenAmount: 0,
+                perTokenWithLeverage: 0
             };
         }
+
+        if (!numberOfTokens || numberOfTokens <= 0 || isNaN(numberOfTokens)) {
+            console.log(`   ⚠️  Invalid number of tokens: ${numberOfTokens}`);
+            return {
+                totalBalance: totalBalance || 0,
+                availableBalance: availableBalance,
+                perTokenAmount: 0,
+                perTokenWithLeverage: 0
+            };
+        }
+
+        if (!leverage || leverage <= 0 || isNaN(leverage)) {
+            console.log(`   ⚠️  Invalid leverage: ${leverage}`);
+            return {
+                totalBalance: totalBalance || 0,
+                availableBalance: availableBalance,
+                perTokenAmount: availableBalance / numberOfTokens,
+                perTokenWithLeverage: availableBalance / numberOfTokens
+            };
+        }
+
+        // ✅ Check minimum balance
+        if (availableBalance < config.MIN_BALANCE) {
+            console.log(`   ⚠️  Balance too low: $${availableBalance.toFixed(2)} < $${config.MIN_BALANCE}`);
+            return {
+                totalBalance: totalBalance,
+                availableBalance: availableBalance,
+                perTokenAmount: 0,
+                perTokenWithLeverage: 0
+            };
+        }
+
+        const perTokenAmount = availableBalance / numberOfTokens;
+        const perTokenWithLeverage = perTokenAmount * leverage;
+
+        console.log(`   📊 Per Token: $${perTokenAmount.toFixed(2)}`);
+        console.log(`   📊 With Leverage: $${perTokenWithLeverage.toFixed(2)}`);
+
+        // ✅ Final validation
+        if (isNaN(perTokenAmount) || isNaN(perTokenWithLeverage)) {
+            console.log(`   ❌ NaN detected in calculation!`);
+            console.log(`      Available: ${availableBalance}`);
+            console.log(`      Tokens: ${numberOfTokens}`);
+            console.log(`      Leverage: ${leverage}`);
+            return {
+                totalBalance: totalBalance,
+                availableBalance: availableBalance,
+                perTokenAmount: 0,
+                perTokenWithLeverage: 0
+            };
+        }
+
+        return {
+            totalBalance: totalBalance,
+            availableBalance: availableBalance,
+            perTokenAmount: perTokenAmount,
+            perTokenWithLeverage: perTokenWithLeverage
+        };
+        
+    } catch (error) {
+        console.error(`   ❌ Position size calculation error: ${error.message}`);
+        return {
+            totalBalance: 0,
+            availableBalance: 0,
+            perTokenAmount: 0,
+            perTokenWithLeverage: 0
+        };
     }
+}
 
     // ✅ CRITICAL: executeTrade method
-    async executeTrade(symbol, direction, fundingRate, tokenData = null) {
-        try {
-            console.log(`\n${'═'.repeat(70)}`);
-            console.log(`🎯 OPENING ${direction} POSITION`);
-            console.log(`${'═'.repeat(70)}`);
+   async executeTrade(symbol, direction, fundingRate, tokenData = null) {
+    try {
+        console.log(`\n${'═'.repeat(70)}`);
+        console.log(`🎯 OPENING ${direction} POSITION`);
+        console.log(`${'═'.repeat(70)}`);
 
-            // Save funding rate and sign
-            const fundingRatePercent = fundingRate;
-            const fundingSign = fundingRatePercent > 0 ? '+' : (fundingRatePercent < 0 ? '-' : '0');
+        const fundingRatePercent = fundingRate;
+        const fundingSign = fundingRatePercent > 0 ? '+' : (fundingRatePercent < 0 ? '-' : '0');
 
-            console.log(`   Symbol: ${symbol}`);
-            console.log(`   Direction: ${direction}`);
-            console.log(`   Funding: ${fundingSign}${Math.abs(fundingRatePercent).toFixed(4)}%`);
-            console.log(`   Logic: Funding ${fundingSign}ve → ${direction} position`);
+        console.log(`   Symbol: ${symbol}`);
+        console.log(`   Direction: ${direction}`);
+        console.log(`   Funding: ${fundingSign}${Math.abs(fundingRatePercent).toFixed(4)}%`);
+        console.log(`   Logic: Funding ${fundingSign}ve → ${direction} position`);
 
-            const positionSize = await this.calculatePositionSize();
-            const positionValue = positionSize.perTokenWithLeverage;
+        const positionSize = await this.calculatePositionSize();
+        const positionValue = positionSize.perTokenWithLeverage;
 
-            if (positionValue < 10) {
-                console.log('⚠️  Position too small, skipping\n');
-                return false;
-            }
-
-            const currentPrice = await this.exchange.getCurrentPrice(symbol);
-            const quantity = positionValue / currentPrice;
-
-            console.log(`   Entry Price: $${currentPrice.toFixed(4)}`);
-            console.log(`   Quantity: ${quantity.toFixed(6)}`);
-
-            const stopLoss = this.calculateStopLoss(currentPrice, direction);
-            const takeProfit = this.calculateTakeProfit(currentPrice, direction);
-            
-            console.log(`   🛡️  Stop Loss: $${stopLoss.toFixed(4)} (-${config.STOP_LOSS_PERCENT}%)`);
-            console.log(`   🎯 Take Profit: $${takeProfit.toFixed(4)} (+${config.TAKE_PROFIT_PERCENT}%)`);
-
-            if (config.DRY_RUN) {
-                console.log('   🧪 DRY RUN - Not executing\n');
-                return false;
-            }
-
-            // Convert direction to exchange side
-            const side = direction === 'LONG' ? 'buy' : 'sell';
-            
-            const order = await this.exchange.placeOrder({
-                symbol: symbol,
-                side: side,
-                quantity: quantity,
-                leverage: config.LEVERAGE
-            });
-
-            console.log(`   ✅ Order executed: ${order.id}`);
-            await this.delay(2000);
-
-            // Try SL/TP (manual if fails)
-            let slOrderId = null;
-            let tpOrderId = null;
-
-            if (config.ENABLE_STOP_LOSS) {
-                slOrderId = await this.setExchangeStopLoss(symbol, side, currentPrice, quantity);
-            }
-
-            if (config.ENABLE_TAKE_PROFIT) {
-                tpOrderId = await this.setExchangeTakeProfit(symbol, side, currentPrice, quantity);
-            }
-
-            // Save position
-            this.activePositions.set(symbol, {
-                symbol: symbol,
-                direction: direction,
-                quantity: quantity,
-                entryPrice: currentPrice,
-                fundingRate: fundingRatePercent,
-                originalFundingSign: fundingSign,
-                positionValue: positionValue,
-                stopLoss: stopLoss,
-                takeProfit: takeProfit,
-                openTime: Date.now(),
-                orderId: order.id,
-                slOrderId: slOrderId,
-                tpOrderId: tpOrderId,
-                tokenData: tokenData,
-                lastExitCheck: Date.now()
-            });
-
-            console.log(`\n   📊 POSITION SAVED:`);
-            console.log(`      Direction: ${direction}`);
-            console.log(`      Funding: ${fundingSign}${Math.abs(fundingRatePercent).toFixed(4)}%`);
-            console.log(`      SL: ${slOrderId ? '✅ Exchange' : '❌ Manual'}`);
-            console.log(`      TP: ${tpOrderId ? '✅ Exchange' : '❌ Manual'}`);
-            console.log(`${'═'.repeat(70)}\n`);
-            
-            return true;
-
-        } catch (error) {
-            console.error(`\n❌ Trade execution failed: ${error.message}`);
-            console.error('   Stack:', error.stack);
+        // ✅ CRITICAL: Check for NaN
+        if (!positionValue || positionValue <= 0 || isNaN(positionValue)) {
+            console.log(`   ❌ Invalid position value: ${positionValue}`);
+            console.log(`   ⚠️  Cannot open position - calculation error\n`);
             return false;
         }
+
+        if (positionValue < 10) {
+            console.log(`   ⚠️  Position too small: $${positionValue.toFixed(2)} < $10\n`);
+            return false;
+        }
+
+        const currentPrice = await this.exchange.getCurrentPrice(symbol);
+        
+        // ✅ CRITICAL: Validate price
+        if (!currentPrice || currentPrice <= 0 || isNaN(currentPrice)) {
+            console.log(`   ❌ Invalid price: ${currentPrice}`);
+            return false;
+        }
+
+        const quantity = positionValue / currentPrice;
+
+        // ✅ CRITICAL: Validate quantity
+        if (!quantity || quantity <= 0 || isNaN(quantity)) {
+            console.log(`   ❌ Invalid quantity calculated!`);
+            console.log(`      Position Value: $${positionValue}`);
+            console.log(`      Current Price: $${currentPrice}`);
+            console.log(`      Quantity: ${quantity}`);
+            return false;
+        }
+
+        console.log(`   Entry Price: $${currentPrice.toFixed(4)}`);
+        console.log(`   Quantity: ${quantity.toFixed(6)}`);
+
+        const stopLoss = this.calculateStopLoss(currentPrice, direction);
+        const takeProfit = this.calculateTakeProfit(currentPrice, direction);
+        
+        console.log(`   🛡️  Stop Loss: $${stopLoss.toFixed(4)} (-${config.STOP_LOSS_PERCENT}%)`);
+        console.log(`   🎯 Take Profit: $${takeProfit.toFixed(4)} (+${config.TAKE_PROFIT_PERCENT}%)`);
+
+        if (config.DRY_RUN) {
+            console.log('   🧪 DRY RUN - Not executing\n');
+            return false;
+        }
+
+        const side = direction === 'LONG' ? 'buy' : 'sell';
+        
+        const order = await this.exchange.placeOrder({
+            symbol: symbol,
+            side: side,
+            quantity: quantity,
+            leverage: config.LEVERAGE
+        });
+
+        console.log(`   ✅ Order executed: ${order.id}`);
+        await this.delay(2000);
+
+        // Try SL/TP
+        let slOrderId = null;
+        let tpOrderId = null;
+
+        if (config.ENABLE_STOP_LOSS) {
+            slOrderId = await this.setExchangeStopLoss(symbol, side, currentPrice, quantity);
+        }
+
+        if (config.ENABLE_TAKE_PROFIT) {
+            tpOrderId = await this.setExchangeTakeProfit(symbol, side, currentPrice, quantity);
+        }
+
+        this.activePositions.set(symbol, {
+            symbol: symbol,
+            direction: direction,
+            quantity: quantity,
+            entryPrice: currentPrice,
+            fundingRate: fundingRatePercent,
+            originalFundingSign: fundingSign,
+            positionValue: positionValue,
+            stopLoss: stopLoss,
+            takeProfit: takeProfit,
+            openTime: Date.now(),
+            orderId: order.id,
+            slOrderId: slOrderId,
+            tpOrderId: tpOrderId,
+            tokenData: tokenData,
+            lastExitCheck: Date.now()
+        });
+
+        console.log(`\n   📊 POSITION SAVED:`);
+        console.log(`      Direction: ${direction}`);
+        console.log(`      Funding: ${fundingSign}${Math.abs(fundingRatePercent).toFixed(4)}%`);
+        console.log(`      SL: ${slOrderId ? '✅ Exchange' : '❌ Manual'}`);
+        console.log(`      TP: ${tpOrderId ? '✅ Exchange' : '❌ Manual'}`);
+        console.log(`${'═'.repeat(70)}\n`);
+        
+        return true;
+
+    } catch (error) {
+        console.error(`\n❌ Trade execution failed: ${error.message}`);
+        console.error('   Stack:', error.stack);
+        return false;
     }
+}
 
     // Replace these two methods in tradeExecutor.js (around line 155-165)
 
@@ -579,24 +657,49 @@ async setExchangeTakeProfit(symbol, side, entryPrice, quantity) {
         console.log('✅ All closed\n');
     }
 
-    async syncPositionsWithExchange() {
-        try {
-            console.log('\n🔄 Syncing positions...');
+   async syncPositionsWithExchange() {
+    try {
+        console.log('\n🔄 Syncing positions with exchange...');
+        
+        // Get all positions from Binance
+        const exchangePositions = await this.exchange.exchange.fetchPositions();
+        const openPositions = exchangePositions.filter(p => Math.abs(p.contracts || 0) > 0);
+        
+        console.log(`   📊 Exchange: ${openPositions.length} open positions`);
+        console.log(`   💾 Bot Memory: ${this.activePositions.size} tracked positions`);
+        
+        // ✅ STEP 1: Remove positions from bot memory that don't exist on exchange
+        const exchangeSymbols = new Set(openPositions.map(p => p.symbol));
+        const removedPositions = [];
+        
+        for (const [symbol, position] of this.activePositions) {
+            if (!exchangeSymbols.has(symbol)) {
+                removedPositions.push(symbol);
+                this.activePositions.delete(symbol);
+                console.log(`   🗑️  Removed from memory: ${symbol} (not on exchange)`);
+            }
+        }
+        
+        if (removedPositions.length > 0) {
+            console.log(`   ✅ Cleaned ${removedPositions.length} closed positions from memory`);
+        }
+        
+        // ✅ STEP 2: Add/Update positions from exchange to bot memory
+        for (const pos of openPositions) {
+            const symbol = pos.symbol;
+            const side = pos.side;
+            const entryPrice = parseFloat(pos.entryPrice);
+            const contracts = parseFloat(pos.contracts || pos.contractSize);
             
-            const exchangePositions = await this.exchange.exchange.fetchPositions();
-            const openPositions = exchangePositions.filter(p => Math.abs(p.contracts || 0) > 0);
-            
-            console.log(`   Exchange: ${openPositions.length} | Bot: ${this.activePositions.size}`);
-            
-            this.activePositions.clear();
-            
-            for (const pos of openPositions) {
-                const symbol = pos.symbol;
-                const side = pos.side;
-                const entryPrice = parseFloat(pos.entryPrice);
-                const contracts = parseFloat(pos.contracts || pos.contractSize);
+            if (contracts > 0) {
+                // Check if already in memory
+                const existingPosition = this.activePositions.get(symbol);
                 
-                if (contracts > 0) {
+                if (existingPosition) {
+                    // Update existing position
+                    console.log(`   🔄 Updated: ${symbol} (${contracts} contracts)`);
+                } else {
+                    // Add new position
                     const currentFundingRate = await this.getCurrentFundingRate(symbol);
                     const fundingSign = currentFundingRate > 0 ? '+' : (currentFundingRate < 0 ? '-' : '0');
                     
@@ -627,16 +730,18 @@ async setExchangeTakeProfit(symbol, side, entryPrice, quantity) {
                         tpOrderId: null
                     });
                     
-                    console.log(`   ✅ Loaded: ${symbol} ${direction}`);
+                    console.log(`   ➕ Added to memory: ${symbol} ${direction}`);
                 }
             }
-            
-            console.log(`\n✅ Synced ${this.activePositions.size} positions\n`);
-            
-        } catch (error) {
-            console.error('❌ Sync error:', error.message);
         }
+        
+        console.log(`\n   ✅ Sync complete: ${this.activePositions.size} positions in memory\n`);
+        
+    } catch (error) {
+        console.error('❌ Sync error:', error.message);
     }
+}
+
 
     getActivePositions() {
         return Array.from(this.activePositions.entries());

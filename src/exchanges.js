@@ -16,6 +16,22 @@ class Exchange {
         });
         this.marketsLoaded = false;
     }
+async refreshMarkets() {
+    try {
+        console.log('🔄 Refreshing market list...');
+        
+        // Force reload markets
+        this.marketsLoaded = false;
+        await this.loadMarkets();
+        
+        console.log('✅ Markets refreshed');
+        return true;
+        
+    } catch (error) {
+        console.error('❌ Market refresh error:', error.message);
+        return false;
+    }
+}
 
     async loadMarkets() {
         try {

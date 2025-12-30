@@ -502,7 +502,25 @@ class FundingBot {
 
         console.log(`✅ Position monitoring: Every ${delay / 1000}s (includes funding flip check)`);
     }
+scheduleMarketRefresh() {
+    if (!this.isRunning) {
+        return;
+    }
 
+    const refreshInterval = 3600000; // 1 hour
+
+    setInterval(async () => {
+        try {
+            if (this.exchange && this.exchange.refreshMarkets) {
+                await this.exchange.refreshMarkets();
+            }
+        } catch (error) {
+            console.error('❌ Market refresh error:', error.message);
+        }
+    }, refreshInterval);
+
+    console.log(`✅ Market refresh: Every ${refreshInterval / 60000} minutes (updates token list)`);
+}
     async start() {
         try {
             await this.initialize();
@@ -513,6 +531,8 @@ class FundingBot {
             // Schedule
             this.scheduleNextCycle();
             this.scheduleMonitoring();
+            this.schedulePositionSync();
+             this.scheduleMarketRefresh(); 
 
             console.log('\n🎯 Bot Running!');
             console.log('━'.repeat(70));
